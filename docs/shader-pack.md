@@ -31,8 +31,9 @@ Only needed when the text the renderer writes changes (rsx_vp/fp_decompile, fxc_
 4. The build copies `shaders/all.pack` by itself. `GOWA_PS5_PACK=0`: only shaders/dxbc, as before.
 
 ## Reading it
-ps4-kit `gpu/ps4_d3dcompile.c`: a pack above 48 MiB keeps only its index in memory (24 bytes a shader) and reads each shader when it is
-asked for. Smaller packs are held in memory as before, so the other ports see no change. A pack that is cut short is refused and the
+ps4-kit `gpu/ps4_d3dcompile.c`: on the PS5 a pack up to 400 MiB is read once at the start and held in memory: no shader is read from the
+drive in play. A larger one, or one there is no memory for, keeps only its index in memory (24 bytes a shader) and each shader is read when it
+is asked for; elsewhere that starts above 48 MiB, as before. A pack that is cut short is refused and the
 shaders are compiled on the console.
 
 Switches (env.txt): `GOWA_SHADER_PACK=<path>` another pack, `=0` none; `GOWA_D3DCOMPILE_DIR=<folder>` another cache folder;

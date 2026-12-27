@@ -146,7 +146,9 @@ function(gowa_ps5_title target)
                         # (v01.07: PS5_GPU_MEM_SMALL: the graphics driver's memory calls; ps5_gpumem.c)
                         --wrap=radv_ps5_memory_alloc --wrap=radv_ps5_memory_free
                         # (the driver's compiled pipelines in one file; ps5_pipecache.c)
-                        --wrap=disk_cache_create --wrap=disk_cache_get --wrap=disk_cache_put)
+                        --wrap=disk_cache_create --wrap=disk_cache_get --wrap=disk_cache_put
+                        # (the thread that hands the pictures to the screen; ps5_kit.c)
+                        --wrap=sceVideoOutSubmitFlip)
     option(GOWA_KOBJ_WIDE "a measuring build: ps5_kobj.c also measures the memory calls" OFF)
     if(GOWA_KOBJ_WIDE)
         set_property(SOURCE "${GOWA_PS5_DIR}/kit/ps5_kobj.c" "${GOWA_PS5_DIR}/kit/ps5_kit.c" APPEND PROPERTY COMPILE_DEFINITIONS GOWA_KOBJ_WIDE=1)

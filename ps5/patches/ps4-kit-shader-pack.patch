@@ -11,10 +11,10 @@ index d59fe24..6e27245 100644
  #ifdef __cplusplus
  }
 diff --git a/gpu/ps4_d3dcompile.c b/gpu/ps4_d3dcompile.c
-index 0bfb4a5..aea2c60 100644
+index 0bfb4a5..614bedb 100644
 --- a/gpu/ps4_d3dcompile.c
 +++ b/gpu/ps4_d3dcompile.c
-@@ -167,9 +167,51 @@ typedef struct {
+@@ -167,9 +167,55 @@ typedef struct {
      uint32_t offset, size;
  } pack_entry_t;
  
@@ -23,7 +23,11 @@ index 0bfb4a5..aea2c60 100644
 +static int s_pack_fd = -1;     // a pack above PACK_IN_MEMORY: its index in memory, each shader read when it is asked for
  static const pack_entry_t* s_pack_index;
  static uint32_t s_pack_count;
++#if defined(__PROSPERO__)
++#define PACK_IN_MEMORY (400u << 20)   // the PS5 has the room: one read at the start, no read from the drive in play
++#else
 +#define PACK_IN_MEMORY (48u << 20)
++#endif
 +
 +static int read_at(int fd, void* p, size_t n, off_t at) {
 +    unsigned char* s = (unsigned char*)p;
@@ -67,7 +71,7 @@ index 0bfb4a5..aea2c60 100644
  
  static void load_pack(const char* path) {
      const int fd = open(path, O_RDONLY);
-@@ -180,7 +222,12 @@ static void load_pack(const char* path) {
+@@ -180,9 +226,15 @@ static void load_pack(const char* path) {
      struct stat st;
      unsigned char* bytes = NULL;
      size_t size = 0;
@@ -80,8 +84,76 @@ index 0bfb4a5..aea2c60 100644
 +    if (st.st_size >= 16) {
          size = (size_t)st.st_size;
          bytes = (unsigned char*)malloc(size);
++        if (!bytes && load_pack_index(fd, (uint64_t)size, path)) return;   // no room for all of it: from the drive, as before
          size_t at = 0;
-@@ -500,6 +547,10 @@ static shader_name_t name_of(const char* profile, const char* entry, const char*
+         while (bytes && at < size) {
+             const ssize_t n = read(fd, bytes + at, size - at);
+@@ -288,6 +340,47 @@ static int write_file(const char* path, const void* a, size_t a_size, const void
+     return 1;
+ }
+ 
++// A new shader's file is written by a thread of its own: whoever compiled it has a frame waiting, and the console's drive can take
++// most of a second for a small file. A file lost at the end of the program is compiled again another day.
++typedef struct later_t { struct later_t* next; size_t size; char path[256]; unsigned char bytes[]; } later_t;
++static pthread_mutex_t s_later_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t s_later_more = PTHREAD_COND_INITIALIZER;
++static later_t *s_later_first, **s_later_last = &s_later_first;
++static int s_later_on;  // the thread runs
++
++static void* write_later_thread(void* unused) {
++    (void)unused;
++    for (;;) {
++        pthread_mutex_lock(&s_later_lock);
++        while (!s_later_first) pthread_cond_wait(&s_later_more, &s_later_lock);
++        later_t* const w = s_later_first;
++        s_later_first = w->next;
++        if (!s_later_first) s_later_last = &s_later_first;
++        pthread_mutex_unlock(&s_later_lock);
++        if (!write_file(w->path, w->bytes, w->size, NULL, 0)) say("cannot write %s (errno %d)", w->path, errno);
++        free(w);
++    }
++    return NULL;
++}
++
++// 0: not taken (no thread, no memory): the caller writes it.
++static int write_later(const char* path, const void* a, size_t a_size, const void* b, size_t b_size) {
++    if (!s_later_on) return 0;
++    later_t* const w = (later_t*)malloc(sizeof *w + a_size + b_size);
++    if (!w) return 0;
++    w->next = NULL;
++    w->size = a_size + b_size;
++    snprintf(w->path, sizeof w->path, "%s", path);
++    memcpy(w->bytes, a, a_size);
++    if (b_size) memcpy(w->bytes + a_size, b, b_size);
++    pthread_mutex_lock(&s_later_lock);
++    *s_later_last = w;
++    s_later_last = &w->next;
++    pthread_cond_signal(&s_later_more);
++    pthread_mutex_unlock(&s_later_lock);
++    return 1;
++}
++
+ static void cache_write(const request_t* r, char compiler, const void* code, uint32_t size) {
+     char path[256];
+     if (!s_dir[0]) return;
+@@ -300,6 +393,7 @@ static void cache_write(const request_t* r, char compiler, const void* code, uin
+     memcpy(h + 16, &r->key, 8);
+     memcpy(h + 24, &r->check, 8);
+     cache_path(path, sizeof path, "", r->key, ".dxbc");
++    if (write_later(path, h, sizeof h, code, size)) return;
+     if (!write_file(path, h, sizeof h, code, size)) say("cannot write %s (errno %d)", path, errno);
+ }
+ 
+@@ -309,7 +403,7 @@ static void save_request(const request_t* r) {
+     if (!s_dir[0]) return;
+     cache_path(path, sizeof path, "src/", r->key, ".req");
+     if (stat(path, &st) == 0) return;
+-    write_file(path, r->bytes, r->size, NULL, 0);
++    if (!write_later(path, r->bytes, r->size, NULL, 0)) write_file(path, r->bytes, r->size, NULL, 0);
+ }
+ 
+ // --- Helpers --------------------------------------------------------------------------------------------
+@@ -500,6 +594,10 @@ static shader_name_t name_of(const char* profile, const char* entry, const char*
      return name;
  }
  
@@ -92,7 +164,7 @@ index 0bfb4a5..aea2c60 100644
  HRESULT WINAPI D3DCompile(const void* data, SIZE_T data_size, const char* filename, const D3D_SHADER_MACRO* macros,
                            ID3DInclude* include, const char* entry, const char* profile, UINT flags1, UINT flags2,
                            ID3DBlob** shader, ID3DBlob** messages) {
-@@ -507,15 +558,34 @@ HRESULT WINAPI D3DCompile(const void* data, SIZE_T data_size, const char* filena
+@@ -507,15 +605,34 @@ HRESULT WINAPI D3DCompile(const void* data, SIZE_T data_size, const char* filena
      unsigned char* code = NULL;
      uint32_t code_size = 0;
      HRESULT hr;
@@ -128,3 +200,13 @@ index 0bfb4a5..aea2c60 100644
          __atomic_add_fetch(&s_count_pack, 1, __ATOMIC_RELAXED);
          return make_blob(s_pack + packed->offset, packed->size, shader);
      }
+@@ -619,6 +736,9 @@ void ps4_d3dcompile_setup(const char* cache_dir, const char* pack, int port) {
+         mkdir(s_dir, 0777);
+         snprintf(sub, sizeof sub, "%s/src", s_dir);
+         mkdir(sub, 0777);
++        pthread_t writer;
++        s_later_on = pthread_create(&writer, NULL, write_later_thread, NULL) == 0;
++        if (s_later_on) pthread_detach(writer);
+     }
+     if (pack && *pack) load_pack(pack);
+     if (port > 0) {
