@@ -1338,7 +1338,7 @@ extern "C" void ascension_after_load(void);
  * what was built. */
 static void precompile_before_boot(void)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__PROSPERO__)   /* PS5: the same wait and screen, with the title's recorded list */
     const char* e = getenv("LD_PSO_PRECOMPILE");
     if (e && e[0] == '0') return;
     for (int i = 0; i < 600 && !g_rsx_init_done; i++) Sleep(100);   /* the ticker makes the renderer */

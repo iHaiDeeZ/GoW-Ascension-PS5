@@ -11169,6 +11169,13 @@ static void ld_pso_library_open(void)
     if (FAILED(hr) || !lib) {
         fprintf(stderr, "[pso-lib] CreatePipelineLibrary failed hr=0x%08lX: off\n", (unsigned long)hr);
         free(blob);
+#if defined(__PROSPERO__)
+        /* No library here: the driver's own cache keeps what was compiled. The recorded list and the ready list work
+         * without it, the ready list belonging to the program file (ld_lib_file_stamp). */
+        g_pso_lib.from_file = 1;
+        g_pso_lib.state = -1;   /* before the saver looks at it */
+        ld_pso_saver_start();
+#endif
         g_pso_lib.state = -1;
         return;
     }
@@ -11247,7 +11254,12 @@ static DWORD WINAPI ld_pso_saver_thread(void* arg)
     ULONGLONG dirty_since = 0;
     for (;;) {
         Sleep(5000);
-        if (!g_pso_lib.dirty && !ld_recipes_pending()) { dirty_since = 0; continue; }
+#if defined(__PROSPERO__)
+        const int no_lib = g_pso_lib.state < 0;   /* only the lists to write: 15 s after the first new one */
+#else
+        const int no_lib = 0;
+#endif
+        if (!g_pso_lib.dirty && !ld_recipes_pending() && !(no_lib && s_ready_dirty)) { dirty_since = 0; continue; }
         if (ld_pso_precompile() && s_wu_state == 1) continue;
         /* Not while the builders have requests (a new area, a loading-screen
          * hold): Serialize and StorePipeline/LoadGraphicsPipeline take turns
@@ -11257,7 +11269,7 @@ static DWORD WINAPI ld_pso_saver_thread(void* arg)
         if (ld_dq_busy()) continue;
         const ULONGLONG now = GetTickCount64();
         if (!dirty_since) dirty_since = now;
-        if (now - (ULONGLONG)g_pso_lib.last_store_ms >= 15000 || now - dirty_since >= every_ms) {
+        if ((!no_lib && now - (ULONGLONG)g_pso_lib.last_store_ms >= 15000) || now - dirty_since >= (no_lib ? 15000u : every_ms)) {
             ld_pso_library_save(" (while playing)");
             dirty_since = 0;
         }
@@ -11291,6 +11303,14 @@ static void ld_pso_library_save(const char* when)
     AcquireSRWLockExclusive(&g_pso_lib.save_lock);
     ld_recipes_save();   /* LD_PSO_RECIPES: this run's new recipes */
     if (g_pso_lib.state <= 0 || !g_pso_lib.lib) {
+#if defined(__PROSPERO__)
+        if (InterlockedExchange(&s_ready_dirty, 0)) {   /* the ready list alone */
+            u32 n = 0;
+            u64* k = ld_ready_snapshot(&n);
+            if (k) ld_ready_write(k, n);
+            free(k);
+        }
+#endif
         ReleaseSRWLockExclusive(&g_pso_lib.save_lock);
         return;
     }
@@ -11514,6 +11534,10 @@ typedef struct {
     u32 has_layout, packed;
 } ld_recipe;
 #define LD_RECIPE_MAGIC 0x31504352u   /* "RCP1" */
+#if defined(__PROSPERO__)
+#include <sys/stat.h>
+_Static_assert(sizeof(ld_recipe) == 336, "the recorded list comes from the PC version: the same record");
+#endif
 static SRWLOCK s_recipe_lock = SRWLOCK_INIT;
 static volatile LONG s_recipes_ready;        /* the sets hold the files' contents */
 static u64* s_rset; static u32 s_rset_n, s_rset_cap;       /* recipe keys and text hashes (tagged) */
@@ -11601,8 +11625,17 @@ static int ld_ready_known(u64 key)
 {
     return s_ready_prev_n && bsearch(&key, s_ready_prev, s_ready_prev_n, sizeof *s_ready_prev, ld_u64_cmp) != NULL;
 }
+#if defined(__PROSPERO__)
+int ps5_pipecache_sure(int at_start);   /* ps5/kit/ps5_pipecache.c: the driver's pipelines are one file there, not this library */
+#endif
 static int ld_lib_file_stamp(u64* size, u64* time)
 {
+#if defined(__PROSPERO__)
+    struct stat st;   /* an updated program: everything is gone through once more (quick when the driver's cache still fits) */
+    if (stat("/app0/eboot.bin", &st) != 0) return 0;
+    *size = (u64)st.st_size; *time = (u64)st.st_mtime;
+    return 1;
+#endif
     char path[MAX_PATH];
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!ld_pso_library_path(path) || !GetFileAttributesExA(path, GetFileExInfoStandard, &a)) return 0;
@@ -11622,6 +11655,12 @@ static void ld_ready_load(void)
     char path[MAX_PATH];
     size_t sz = 0;
     if (!g_pso_lib.from_file || !ld_ready_path(path)) return;
+#if defined(__PROSPERO__)
+    if (!ps5_pipecache_sure(1)) {   /* deleted too: it must not be believed at the next start either */
+        if (DeleteFileA(path)) fprintf(stderr, "[pso-warm] ready list: the driver's file is new or was cut: gone through again\n");
+        return;
+    }
+#endif
     u8* b = (u8*)ld_read_file(path, &sz);
     if (!b) return;
     ld_ready_head h;
@@ -11661,6 +11700,11 @@ static void ld_ready_write(u64* keys, u32 n)
     ld_ready_head h;
     memset(&h, 0, sizeof h);
     if (!ld_ready_path(path) || !ld_lib_file_stamp(&h.lib_size, &h.lib_time)) return;
+#if defined(__PROSPERO__)
+    const int sure = ps5_pipecache_sure(0);
+    if (sure < 0) { InterlockedExchange(&s_ready_dirty, 1); return; }   /* the last ones are not in the driver's file yet: the saver's next round */
+    if (!sure) { DeleteFileA(path); return; }
+#endif
     if (n) qsort(keys, n, sizeof *keys, ld_u64_cmp);
     u32 m = 0;
     for (u32 i = 0; i < n; i++) if (!m || keys[m - 1] != keys[i]) keys[m++] = keys[i];   /* once each */
@@ -11674,6 +11718,9 @@ static void ld_ready_write(u64* keys, u32 n)
 
 static int ld_recipe_file(char path[MAX_PATH], const char* what, int ship)
 {
+#if defined(__PROSPERO__)
+    if (ship) return snprintf(path, MAX_PATH, "/app0/shaders/pso_%s_ship_v1.bin", what) > 0;   /* beside the shader pack */
+#endif
     if (!shader_disk_cache_prepare()) return 0;
     const int n = snprintf(path, MAX_PATH, "%s\\pso_%s%s_v1.bin", g_ld_shader_disk_dir, what, ship ? "_ship" : "");
     return n > 0 && n < MAX_PATH;
@@ -11695,7 +11742,11 @@ static void* ld_read_file(const char* path, size_t* size)
 
 /* The warmed pipelines, by library name (an AddRef each). */
 typedef struct { WCHAR name[48]; ID3D12PipelineState* pso; } ld_warm_entry;
+#if defined(__PROSPERO__)
+static ld_warm_entry* s_warm; static u32 s_warm_cap = 65536u;   /* the whole list is built here */
+#else
 static ld_warm_entry* s_warm; static u32 s_warm_cap = 16384u;
+#endif
 static SRWLOCK s_warm_lock = SRWLOCK_INIT;
 static volatile LONG s_warm_hits;
 static u32 ld_warm_slot(const WCHAR* name) { return (u32)fnv1a(name, 34 * sizeof(WCHAR), 7ull) & (s_warm_cap - 1u); }
@@ -12250,6 +12301,9 @@ static void ld_recipes_start(void)
         cores = 0;
         for (DWORD_PTR m = pm; m; m &= m - 1) cores++;
     }
+#if defined(__PROSPERO__)
+    cores = 11;   /* of the title's 13: GetProcessAffinityMask counts the calling thread's cores here, one when it is placed */
+#endif
     long fg = cores - 1;
     if (fg < 1) fg = 1;
     if (fg > 32) fg = 32;

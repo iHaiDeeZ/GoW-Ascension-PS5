@@ -38,6 +38,17 @@ shaders are compiled on the console.
 Switches (env.txt): `GOWA_SHADER_PACK=<path>` another pack, `=0` none; `GOWA_D3DCOMPILE_DIR=<folder>` another cache folder;
 `LD_STORE_ASYNC=0` writes the renderer's own cache file on the builder again.
 
+## The pipelines: the screen before the game
+A shader from the pack still has to become a pipeline of the graphics driver. The renderer records every pipeline it makes
+(`pso_recipes_v1.bin`, `pso_hlsl_v1.bin` in its cache folder); at the next start those are built before the game begins, with a progress
+screen, on 10 threads. On a console that never ran the game there is nothing recorded yet and no screen, unless the title brings a list:
+`/app0/shaders/pso_recipes_ship_v1.bin` and `pso_hlsl_ship_v1.bin`, the same two files under another name (they hold shader text made from
+the game: not in this repository). What the driver compiled is kept in memory and in one file, `pipelines_v1.bin` in its cache folder.
+
+Switches: `LD_PSO_PRECOMPILE=0` no screen; `GOWA_PIPE_CACHE=0` one file for each pipeline, as Mesa does it (the screen
+then goes through all of them at every start). Pipelines an earlier version left in `mesa_shader_cache` are taken over as they are asked for (that
+folder can be deleted: what it still held is then compiled again).
+
 ## Checking it
 `scripts/ps5/fresh-console.sh <tag> <save root> <min draws> <secs> <out dir> [GOWA_SHADER_PACK=...]` plays with empty caches, as on a
 console that never ran the game, and prints where the shaders came from and the long frames. `scripts/ps5/fresh-clean.py` deletes its
