@@ -73,13 +73,14 @@ function(gowa_ps5_title target)
         "${GOWA_PS5_DIR}/kit/ps5_kobj.c"
         "${GOWA_PS5_DIR}/kit/ps5_gpumem.c"
         "${GOWA_PS5_DIR}/kit/ps5_trophies.c"
+        "${GOWA_PS5_DIR}/kit/ps5_pipecache.c"
         "${GOWA_PS5_DIR}/gpu/ps5_d3d12.c"
         "${PS4_KIT_DIR}/gpu/ps4_d3dcompile.c")
     target_include_directories(${target} PRIVATE "${PS4_KIT_DIR}/runtime" "${PS4_KIT_DIR}/gpu")
     set_source_files_properties("${GOWA_PS5_DIR}/gpu/ps5_d3d12.c" "${PS4_KIT_DIR}/gpu/ps4_d3dcompile.c" PROPERTIES
         INCLUDE_DIRECTORIES "${PS5_VKD3D_SRC}/include;${PS5_RADV_DIR}/include;${PS4_KIT_DIR}/gpu/include/d3d;${PS4_KIT_DIR}/gpu;${GOWA_PS5_DIR}/gpu"
         COMPILE_OPTIONS "-std=gnu11")
-    set_source_files_properties("${GOWA_PS5_DIR}/kit/ps5_kit.c" "${GOWA_PS5_DIR}/kit/ps5_kobj.c" "${GOWA_PS5_DIR}/kit/ps5_gpumem.c" "${GOWA_PS5_DIR}/kit/ps5_trophies.c" PROPERTIES COMPILE_OPTIONS "-std=gnu11")
+    set_source_files_properties("${GOWA_PS5_DIR}/kit/ps5_kit.c" "${GOWA_PS5_DIR}/kit/ps5_kobj.c" "${GOWA_PS5_DIR}/kit/ps5_gpumem.c" "${GOWA_PS5_DIR}/kit/ps5_trophies.c" "${GOWA_PS5_DIR}/kit/ps5_pipecache.c" PROPERTIES COMPILE_OPTIONS "-std=gnu11")
     # AMD FSR 3 frame generation (ps5/gpu/ps5_fg.cpp, PS5_FSR3_FG): AMD FidelityFX SDK 2.4.0's frame interpolation,
     # optical flow, FSR 3 upscaler and Vulkan backend from the game's tree (MIT; licenses/FidelityFX-MIT.md), their shaders
     # as SPIR-V made by that folder's ps5/gen_ffx_spirv.py; ps5/ffx_ps5_shim.h stands in for MSVC's runtime and the
@@ -143,7 +144,9 @@ function(gowa_ps5_title target)
                         # (v01.02: the C library's text copies from the title's heap: the library's is that same pool)
                         --wrap=strdup --wrap=strndup --wrap=asprintf --wrap=vasprintf
                         # (v01.07: PS5_GPU_MEM_SMALL: the graphics driver's memory calls; ps5_gpumem.c)
-                        --wrap=radv_ps5_memory_alloc --wrap=radv_ps5_memory_free)
+                        --wrap=radv_ps5_memory_alloc --wrap=radv_ps5_memory_free
+                        # (the driver's compiled pipelines in one file; ps5_pipecache.c)
+                        --wrap=disk_cache_create --wrap=disk_cache_get --wrap=disk_cache_put)
     option(GOWA_KOBJ_WIDE "a measuring build: ps5_kobj.c also measures the memory calls" OFF)
     if(GOWA_KOBJ_WIDE)
         set_property(SOURCE "${GOWA_PS5_DIR}/kit/ps5_kobj.c" "${GOWA_PS5_DIR}/kit/ps5_kit.c" APPEND PROPERTY COMPILE_DEFINITIONS GOWA_KOBJ_WIDE=1)
