@@ -8,7 +8,7 @@
  *   LD_TROPHY_POPUP=0      no popup (the trophies are still kept)
  *   LD_TROPHY_POPUP_S=<s>  how long one shows (default 4.5, 1..30) */
 #include "../network/np_trophy_data.h"
-#if !defined(PS3RECOMP_VKD3D)   /* the PS4 has no WIC: no icon picture (ld_toast_icon) */
+#if !defined(PS3RECOMP_VKD3D)   /* the consoles have no WIC: stb_image reads the picture (ld_toast_icon) */
 #include <wincodec.h>
 #pragma comment(lib, "ole32.lib")
 #endif
@@ -350,12 +350,22 @@ static DWORD WINAPI ld_toast_worker(LPVOID arg)
     return 0;
 }
 
+/* On / off; LD_TROPHY_POPUP=0: off from the start. */
+static int s_toast_on = -1;
+static int ld_toast_on(void)
+{
+    if (s_toast_on < 0) {
+        const char* e = getenv("LD_TROPHY_POPUP");
+        s_toast_on = !(e && e[0] == '0');
+        if (!s_toast_on) fprintf(stderr, "[trophy] popup off (LD_TROPHY_POPUP=0)\n");
+    }
+    return s_toast_on;
+}
+
 static int ld_toast_init(void)
 {
     if (s_toast.st) return s_toast.st > 0;
     s_toast.st = -1;
-    const char* e = getenv("LD_TROPHY_POPUP");
-    if (e && e[0] == '0') { fprintf(stderr, "[trophy] popup off (LD_TROPHY_POPUP=0)\n"); return 0; }
     if (np_trophy_data_count() <= 0) { s_toast.st = 0; return 0; }   /* the set is not loaded (yet): look again later */
     static const char k_toast_ps[] =
         "Texture2D src : register(t0);\n"
@@ -395,17 +405,36 @@ static void ld_toast_request(u32 bw, u32 bh)
 
 /* Once per presented frame: new events, timing. 1 = the card is to be drawn this frame. */
 static unsigned long long ld_toast_total_us(void) { return 250000ull + s_toast.show_us + 300000ull; }
+/* The next trophy the card is for. On the PS5 the console's own pop-up shows it (ps5/kit/ps5_trophy_toast.c) and only the ones it
+ * did not show come here. */
+#if defined(__PROSPERO__)
+int ps5_trophy_toast_ask(int id, char grade); int ps5_trophy_toast_refused(np_trophy_event* out);
+static int ld_toast_take(np_trophy_event* e)
+{
+    while (np_trophy_event_take(e)) if (!ps5_trophy_toast_ask(e->id, e->grade)) return 1;
+    return ps5_trophy_toast_refused(e);
+}
+#else
+static int ld_toast_take(np_trophy_event* e) { return np_trophy_event_take(e); }
+#endif
 static int ld_toast_tick(void)
 {
+    if (!ld_toast_on()) {   /* what is earned meanwhile is recorded by the game, only not shown (nor shown later) */
+        np_trophy_event drop;
+        while (np_trophy_event_take(&drop)) {}
+        s_toast.qn = 0;
+        if (s_toast.st > 0) s_toast.cur = -1;
+        return 0;
+    }
     if (s_toast.st <= 0) {
-        if (s_toast.st < 0) return 0;
+        if (s_toast.st < 0) { np_trophy_event e; while (ld_toast_take(&e)) {} return 0; }   /* no card: the console may still show them */
         np_trophy_event peek;
-        if (s_toast.qn == 0 && !np_trophy_event_take(&peek)) return 0;   /* nothing yet: stay cheap */
+        if (s_toast.qn == 0 && !ld_toast_take(&peek)) return 0;   /* nothing yet: stay cheap */
         if (s_toast.qn == 0) { s_toast.q[0] = peek; s_toast.qn = 1; }
         if (!ld_toast_init()) { if (s_toast.st < 0) s_toast.qn = 0; return 0; }
     }
     np_trophy_event e;
-    while (np_trophy_event_take(&e)) {
+    while (ld_toast_take(&e)) {
         if (s_toast.qn < (int)(sizeof s_toast.q / sizeof s_toast.q[0])) s_toast.q[s_toast.qn++] = e;
     }
     const unsigned long long now = fsr3_now_us();
