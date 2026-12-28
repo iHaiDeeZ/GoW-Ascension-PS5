@@ -48,6 +48,7 @@ BF = "jobmod_bf8bf67dc387_e6978"   # (v00.35: its 0x4048, boxes against five-pla
 NZ = "jobmod_0be5cb89a80c_e41E8"   # General6's noise job (v00.52: its noise body 0x4AB0)
 PM = "spu_wws_pm_at_0077CA80"      # the job manager (v01.06: the loop between jobs and its interrupt)
 W229 = "jobmod_e9f3f00d551e_e12D8"   # the texture streaming's distances
+P1M = "spu_0000_at_00671880"         # the particles' task (the task set's image 1)
 WV = "jobmod_e2b4f0813802_e77C8"   # moved vertices: the sea (v01.06: its waves, 0xA7D8)
 MARK = "/* EDGE_NATIVE */"
 LOOPMARK = "/* LOOPREGS */"
@@ -367,6 +368,21 @@ HOOKS = [
     J("SA/1D300", "edge_gowa/ls_fill.h", "ls_store128", "0001D300", mod=SA, kind="entrada_segue"),
     J("SM/15AFC", "edge_gowa/ls_fill.h", "ls_fill16", "00015AFC", mod=SM, kind="entrada_segue"),
     J("S3/4AF4", "edge_gowa/ls_fill.h", "ls_fill16", "00004AF4", mod="jobmod_94e481bc4862_e0A00", kind="entrada_segue"),
+    # ---- the particles' task (image 1): its hot loops (edge_gowa/pt1_particles.h; tests/run_pt1.sh). 70EC and D230 do all
+    # of it, the others every pass but the last ----
+    J("P1/70EC", "edge_gowa/pt1_particles.h", "pt1_70ec", "000070EC", mod=P1M, kind="entrada_vai", destinos=["00009CE8", "00006E30"]),
+    J("P1/D230", "edge_gowa/pt1_particles.h", "pt1_d230", "0000D230", mod=P1M, kind="entrada"),
+    J("P1/7F58", "edge_gowa/pt1_particles.h", "pt1_7f58", "00007F58", mod=P1M, kind="entrada_segue"),
+    J("P1/5698", "edge_gowa/pt1_particles.h", "pt1_5698", "00005698", mod=P1M, kind="entrada_segue"),
+    J("P1/5920", "edge_gowa/pt1_particles.h", "pt1_5920", "00005920", mod=P1M, kind="entrada_segue"),
+    J("P1/CB90", "edge_gowa/pt1_particles.h", "pt1_cb90", "0000CB90", mod=P1M, kind="entrada_segue"),
+    J("P1/54D8", "edge_gowa/pt1_particles.h", "pt1_54d8", "000054D8", mod=P1M, kind="entrada_segue"),
+    J("P1/8188", "edge_gowa/pt1_particles.h", "pt1_8188", "00008188", mod=P1M, kind="entrada_segue"),
+    J("P1/8320", "edge_gowa/pt1_particles.h", "pt1_8320", "00008320", mod=P1M, kind="entrada_segue"),
+    J("P1/6670", "edge_gowa/pt1_particles.h", "pt1_6670", "00006670", mod=P1M, kind="entrada_segue"),
+    J("P1/4B78", "edge_gowa/pt1_particles.h", "pt1_4b78", "00004B78", mod=P1M, kind="entrada_segue"),
+    J("P1/4C10", "edge_gowa/pt1_particles.h", "pt1_4c10", "00004C10", mod=P1M, kind="entrada_segue"),
+    J("P1/4C68", "edge_gowa/pt1_particles.h", "pt1_4c68", "00004C68", mod=P1M, kind="entrada_segue"),
 ]
 
 
