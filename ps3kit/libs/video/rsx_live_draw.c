@@ -692,6 +692,8 @@ typedef struct {
     u32 packed_w, packed_h, packed_remap, packed_gen;
     int packed_valid;
     u32 depth_seq;             /* LD_ZREAD_RECENT: g_ld_write_seq of its last depth write */
+    int clear_far;             /* LD_ZCLEAR_READ: its last depth clear was to 1.0 (holds only while
+                                * had_write and snapshot_valid are 0: no depth draw since) */
 } zdepth_t;
 /* LD_RES_SCALE: host pixels per guest pixel (see g_ld_rs). */
 static inline u32 ld_sc(const surface_t* s) { return s->sc ? s->sc : 1u; }
@@ -1985,6 +1987,7 @@ static u64 g_ld_texture_cache_evictions = 0;
 static u64 g_ld_texture_decode_fail = 0;
 static u64 g_ld_zdepth_srv_binds = 0;
 static u64 g_ld_zdepth_srv_reject_no_write = 0;
+static u64 g_ld_zclear_white_binds = 0;   /* LD_ZCLEAR_READ: clear-only zetas read as 1.0 */
 static u64 g_ld_vtex_binds = 0;
 static u64 g_ld_vtex_uploads = 0;
 static u64 g_ld_vtex_refreshes = 0;
@@ -18654,8 +18657,9 @@ static ID3D12PipelineState* get_pso_full(   /* get_pso (LD_PSO_SAME) below */
                 if (z->location != ut.location || z->offset != ut.offset)
                     continue;
                 /* Only when the bind will take the snapshot (it has, or
-                 * will copy, a depth-writing pass); a zeta that was only
-                 * cleared is read from guest memory at texture size. */
+                 * will copy, a depth-writing pass); one that was only
+                 * cleared to 1.0 reads as a constant, so its size does not
+                 * matter (LD_ZCLEAR_READ=0: guest memory at texture size). */
                 if (z->snapshot && (z->had_write || z->snapshot_valid) &&
                     z->snapshot_w >= ut.width &&
                     z->snapshot_h >= ut.height) {
@@ -27513,7 +27517,8 @@ uploaded:
             for (u32 i = 0; i < g.n_zdepths; i++)
                 if (g.zdepths[i].location == t.location &&
                     g.zdepths[i].offset == t.offset &&
-                    (g.zdepths[i].had_write || g.zdepths[i].snapshot_valid)) {
+                    (g.zdepths[i].had_write || g.zdepths[i].snapshot_valid ||
+                     (g.zdepths[i].clear_far && bf == TEX_FMT_DEPTH24_D8))) {   /* LD_ZCLEAR_READ */
                     /* LD_ZREAD_RECENT: an ARGB8 read takes the colour when
                      * that was written after the depth (same memory). */
                     if (bf == TEX_FMT_A8R8G8B8 && ld_color_written_after(t.location, t.offset,
@@ -27727,17 +27732,22 @@ uploaded:
             if (!seen && n_surf_used < SRV_TABLE_SIZE) surf_used[n_surf_used++] = (u32)sampled;
         } else {
             int sampled_depth = -1;
+            int white_depth = 0;   /* LD_ZCLEAR_READ: a zeta only cleared to 1.0 since its last snapshot */
             const u32 texture_base_fmt =
                 t.format & TEX_FMT_BASE_MASK & ~(u32)TEX_FMT_UNNORM;
             /* Mirror the replay-proven depth-RT contract: address and format
              * must match, and the pass must have executed a depth-writing draw.
-             * Clear-only zetas intentionally fall through to guest VRAM. */
+             * A zeta that was only cleared (LD_ZCLEAR_READ): a clear to 1.0
+             * reads as the white texture, any other value as a snapshot;
+             * =0: guest VRAM. */
             if (texture_base_fmt == TEX_FMT_DEPTH24_D8)
                 for (u32 i = 0; i < g.n_zdepths; i++)
                     if (g.zdepths[i].location == t.location &&
                         g.zdepths[i].offset == t.offset &&
                         (current_zslot != 1 + i || self_zeta_read)) {
-                        if (zdepth_snapshot(1 + i))
+                        if (g.zdepths[i].clear_far && !g.zdepths[i].had_write && !g.zdepths[i].snapshot_valid)
+                            white_depth = 1;
+                        else if (zdepth_snapshot(1 + i))
                             sampled_depth = (int)i;
                         else {
                             g_ld_zdepth_srv_reject_no_write++;
@@ -27771,7 +27781,10 @@ uploaded:
                         if (zdepth_pack(1 + i, t.remap)) packed_depth = (int)i;
                         break;
                     }
-            if (packed_depth >= 0) {
+            if (white_depth) {
+                slots[u] = SRV_WHITE;   /* LD_ZCLEAR_READ: the cleared far depth */
+                g_ld_zclear_white_binds++;
+            } else if (packed_depth >= 0) {
                 slots[u] = SRV_ZPACK_BASE + packed_depth;
                 ld_fz_inc_sampled(g.zdepths[packed_depth].location, g.zdepths[packed_depth].offset, 1);   /* LD_FLOOR_ZERO */
             } else if (sampled_depth >= 0) {
@@ -28731,6 +28744,27 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
                  * speculatively.  The first later texture consumer resolves
                  * the newly written pass exactly once. */
                 g.zdepths[zslot - 1].snapshot_valid = 0;
+                /* LD_ZCLEAR_READ (default on): the clear is this zeta's new content. A depth texture read of a zeta
+                 * that was only cleared (no depth-writing draw since) found no zeta to prefer and bound the colour
+                 * surface at the same address (zeros), or guest VRAM. God of War: Ascension renders one shadow map per
+                 * light and cascade into the atlas at 0x1550000: clear, the casters, then 64 screen tiles into the
+                 * shadow mask 0x1D90000, each with the tile's depth bounds. A cascade without casters must compare
+                 * against the cleared far depth, no shadow; with zeros it shadowed every pixel its tiles' depth bounds
+                 * let through, cut into screen rectangles: dark squares on the village floor. Now a clear to 1.0 (the
+                 * usual far plane) reads as the white texture (r = 1.0, no copy); any other clear value resolves the
+                 * snapshot of the cleared zeta like a drawn one. =0: as before; =2: always the snapshot. */
+                { static int zcr = -1;
+                  if (zcr < 0) { const char* e = getenv("LD_ZCLEAR_READ"); zcr = e ? atoi(e) : 1; }
+                  zdepth_t* zc = &g.zdepths[zslot - 1];
+                  zc->clear_far = 0;
+                  if (zcr) {
+                      const u32 zsv = rsx_dsp_reg(&g.rsx, M_ZSTENCIL_CLEAR);
+                      const int far1 = !zsv || (sf.depth_format == 1u ? (zsv & 0xFFFFu) == 0xFFFFu
+                                                                      : (zsv >> 8) == 0xFFFFFFu);
+                      if (zcr == 1 && far1) zc->clear_far = 1;
+                      else zc->had_write = 1;                      /* resolve the cleared depth */
+                      zc->depth_seq = ++g_ld_write_seq;            /* LD_ZREAD_RECENT: newer than older colour */
+                  } }
             }
         } else {
             if (mask & RSX_CLEAR_DEPTH)
@@ -34138,6 +34172,14 @@ presented:
                     g_ld_stats.packets_movie + g_ld_stats.packets_queue_full ? "ok" : "BAD",
                 g_ld_stats.groups_seen == ld_groups_accounted() ? "ok" : "BAD",
                 g_ld_bind_white, g_ld_bind_real, g_ld_bind_surf);
+    if (g_ld_zclear_white_binds) {   /* LD_ZCLEAR_READ: a line now and then */
+        static u32 zl_fr; static int zl_on;
+        if (!zl_on || g_ld_frames - zl_fr >= 3600u) {
+            zl_on = 1; zl_fr = g_ld_frames;
+            fprintf(stderr, "[zclear-read] frame %u: %llu depth reads of a zeta only cleared to 1.0 (bound as 1.0) so far\n",
+                    (unsigned)g_ld_frames, (unsigned long long)g_ld_zclear_white_binds);
+        }
+    }
     /* LD_LOAD_STATS=1 (diagnostic, off): one [load] line a second -- what the
      * area streaming costs and where: host inflates (Edge Zlib), file reads,
      * texture decodes+uploads, pipelines built/skipped -- and every 5 s
