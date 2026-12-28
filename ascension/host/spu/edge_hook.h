@@ -2,7 +2,10 @@
  *
  * tools/edge_hooks.py puts a hook in the lifted source just before a loop's label (or at a function's entry): the
  * native does the loop on ctx->gpr and the local store and returns nonzero, and the lifted code reloads its register
- * locals from ctx->gpr and goes on where the loop would have ended; 0 and the lifted loop runs as it always did. At
+ * locals from ctx->gpr and goes on where the loop would have ended; 0 and the lifted loop runs as it always did (a
+ * native at a function's entry may have done some passes by then and moved the registers on: P1/70EC, P3/5030 and
+ * P3/6118, when a pass in the middle is one for the lifted code; the check build then says "returned 0 but changed
+ * the state", which is no fault there). At
  * a label every SPU register is current in ctx->gpr (the lifter stores each register at its last write in a block:
  * ps3kit/tools/spu_lifter.py, xregs "hya"), so a native there sees the whole state.
  *
