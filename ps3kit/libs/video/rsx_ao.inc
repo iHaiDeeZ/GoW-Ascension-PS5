@@ -50,6 +50,15 @@ static int ld_ao_on(void)
     return s_ao.on;
 }
 
+/* The in-game menu: on / off while playing. The shaders are made at the first scene drawn with it. */
+static void ld_ao_set(int on)
+{
+    (void)ld_ao_on();        /* the radius and the strength are read before it is switched */
+    s_ao.on = on ? 1 : 0;
+    s_ao.armed_target = 0;   /* a pass that was waiting for the end of its scene */
+}
+static int ld_ao_failed(void) { return s_ao.vs_ps[1] == (ID3DBlob*)1; }
+
 static const char s_ao_src[] =
     "Texture2D depth : register(t0);\n"
     "Texture2D occ : register(t1);\n"

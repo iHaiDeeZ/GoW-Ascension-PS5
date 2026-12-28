@@ -119,32 +119,59 @@ extern "C" int ascension_patch_on(const char* name)
 // switched. Returns 1 when done (or possible), -1 when not.
 // Used for "Disable Motion Blur": AMD FSR reads the moving objects from the
 // game's own motion-blur draws, so the menu turns the blur on with FSR.
+//
+// 2026-12-28 (the menu's Cheats page): three cheats are more than one word, each word a load of its own in a different
+// function (a flag's "lbz r3,.." -> "li r3,1"; Unlock All: four numbers' ld / lwz -> li); no function reads two of them
+// together. One caught on and the other still off for a moment is what the game's own memory could give between two
+// calls, so these are switched word by word. Any other patch of several writes stays refused.
+//
+// Online (PS3_MPNET=1) a patch that would have kept online mode off at the start (mpnet.c) cannot be switched at all.
+static bool patch_words_apart(const char* name)
+{
+    static const char* const k[] = { "Cheat: Infinite Magic", "Cheat: Infinite Rage", "Cheat: Unlock All" };
+    for (const char* n : k) if (!strcmp(name, n)) return true;
+    return false;
+}
+extern "C" int mpnet_on(void);                          // ps3kit libs/network/mpnet.c
+extern "C" int mpnet_patch_fair(const char* name);
 extern "C" int ascension_patch_set(const char* name, int on)
 {
     if (!vm_base) return -1;
+    if (mpnet_on() && !mpnet_patch_fair(name)) return -1;
     bool* state = const_cast<bool*>(patch_state());
     for (int i = 0; i < kPatches; i++) {
         const ascension_patch& p = k_patches[i];
         if (strcmp(name, p.name)) continue;
-        if (strcmp(p.kind, "PPU") || p.count != 1) return -1;
-        const ascension_patch_write& pw = k_patch_writes[p.first];
-        if (pw.len != 4 || (pw.addr & 3u)) return -1;
+        if (strcmp(p.kind, "PPU") || p.count < 1 || (p.count > 1 && !patch_words_apart(p.name))) return -1;
+        // every word is looked at before the first is written: all of them, or none
+        for (uint32_t w = 0; w < p.count; w++) {
+            const ascension_patch_write& pw = k_patch_writes[p.first + w];
+            if (pw.len != 4 || (pw.addr & 3u)) return -1;
 #ifdef _WIN32
-        MEMORY_BASIC_INFORMATION mi;
-        if (!VirtualQuery(vm_base + pw.addr, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
-            !(mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) || (mi.Protect & PAGE_GUARD))
-            return -1;
+            MEMORY_BASIC_INFORMATION mi;
+            if (!VirtualQuery(vm_base + pw.addr, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
+                !(mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) || (mi.Protect & PAGE_GUARD))
+                return -1;
 #endif
+            // the word there now must be one of this patch's two: anything else is not this game's code
+            uint32_t now;
+            memcpy(&now, vm_base + pw.addr, 4);
+            if (memcmp(&now, k_patch_bytes + pw.orig, 4) && memcmp(&now, k_patch_bytes + pw.patched, 4)) return -1;
+        }
         if (on < 0) return 1;
-        uint32_t word;
-        memcpy(&word, k_patch_bytes + (on ? pw.patched : pw.orig), 4);
+        for (uint32_t w = 0; w < p.count; w++) {
+            const ascension_patch_write& pw = k_patch_writes[p.first + w];
+            uint32_t word;
+            memcpy(&word, k_patch_bytes + (on ? pw.patched : pw.orig), 4);
 #ifdef _WIN32
-        InterlockedExchange(reinterpret_cast<volatile LONG*>(vm_base + pw.addr), (LONG)word);
+            InterlockedExchange(reinterpret_cast<volatile LONG*>(vm_base + pw.addr), (LONG)word);
 #else
-        memcpy(vm_base + pw.addr, &word, 4);
+            __atomic_store_n(reinterpret_cast<uint32_t*>(vm_base + pw.addr), word, __ATOMIC_SEQ_CST);
 #endif
+        }
         state[i] = on != 0;
-        printf("[patches] %s switched %s in the running game (0x%08X)\n", p.name, on ? "on" : "off", pw.addr);
+        printf("[patches] %s switched %s in the running game (%u word%s, 0x%08X)\n", p.name, on ? "on" : "off",
+               (unsigned)p.count, p.count == 1 ? "" : "s", k_patch_writes[p.first].addr);
         fflush(stdout);
         return 1;
     }

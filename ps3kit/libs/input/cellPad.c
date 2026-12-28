@@ -130,6 +130,39 @@ static SDL_GameController* s_sdl_controllers[PAD_MAX_HOST_PORTS];
 static int s_sdl_inited = 0;
 #endif
 
+/* The sticks' round dead zone, 0 = none (PS3_PAD_DEADZONE=<percent>; the in-game menu changes it while playing). */
+static volatile float s_pad_deadzone;
+static void pad_deadzone_load(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    const char* dz = getenv("PS3_PAD_DEADZONE");
+    if (dz && *dz) {
+        float v = (float)atof(dz) / 100.0f;
+        s_pad_deadzone = v < 0.0f ? 0.0f : v > 0.9f ? 0.9f : v;
+    }
+}
+int cellPad_deadzone(void) { pad_deadzone_load(); return (int)(s_pad_deadzone * 100.0f + 0.5f); }
+void cellPad_set_deadzone(int percent)
+{
+    pad_deadzone_load();
+    s_pad_deadzone = percent < 0 ? 0.0f : percent > 90 ? 0.9f : (float)percent / 100.0f;
+}
+static void pad_deadzone_apply(int* x, int* y)
+{
+    const float dz = s_pad_deadzone;
+    if (dz <= 0.0f) return;
+    const float fx = (float)*x / 32767.0f, fy = (float)*y / 32767.0f;
+    const float mag = sqrtf(fx * fx + fy * fy);
+    if (mag <= dz) { *x = *y = 0; return; }
+    const float out = ((mag > 1.0f ? 1.0f : mag) - dz) / (1.0f - dz);
+    const float k = out / mag * 32767.0f;
+    int nx = (int)(fx * k), ny = (int)(fy * k);
+    *x = nx < -32768 ? -32768 : nx > 32767 ? 32767 : nx;
+    *y = ny < -32768 ? -32768 : ny > 32767 ? 32767 : ny;
+}
+
 /* ---------------------------------------------------------------------------
  * XInput backend
  * -----------------------------------------------------------------------*/
@@ -510,7 +543,6 @@ static u8 pad_sdl_trigger_to_u8(int raw)
  * as before). */
 enum { PADSRC_NONE = -1, PADSRC_LT = 1000, PADSRC_RT = 1001 };
 static int s_padmap[PAD_NCTL];
-static float s_pad_deadzone;
 static int s_padmap_loaded;
 static void pad_padmap_load(void)
 {
@@ -557,26 +589,9 @@ static void pad_padmap_load(void)
             p = *end ? end + 1 : end;
         }
     }
-    const char* dz = getenv("PS3_PAD_DEADZONE");
-    if (dz && *dz) {
-        float v = (float)atof(dz) / 100.0f;
-        s_pad_deadzone = v < 0.0f ? 0.0f : v > 0.9f ? 0.9f : v;
-    }
+    pad_deadzone_load();
     printf("[cellPad] controller map: %s, stick dead zone %.0f%%\n", e && *e ? "PS3_PADMAP" : "standard",
            s_pad_deadzone * 100.0f);
-}
-
-static void pad_deadzone_apply(int* x, int* y)
-{
-    if (s_pad_deadzone <= 0.0f) return;
-    const float fx = (float)*x / 32767.0f, fy = (float)*y / 32767.0f;
-    const float mag = sqrtf(fx * fx + fy * fy);
-    if (mag <= s_pad_deadzone) { *x = *y = 0; return; }
-    const float out = ((mag > 1.0f ? 1.0f : mag) - s_pad_deadzone) / (1.0f - s_pad_deadzone);
-    const float k = out / mag * 32767.0f;
-    int nx = (int)(fx * k), ny = (int)(fy * k);
-    *x = nx < -32768 ? -32768 : nx > 32767 ? 32767 : nx;
-    *y = ny < -32768 ? -32768 : ny > 32767 ? 32767 : ny;
 }
 
 /* 2026-11-12: the RPCS3-style squircle of pad_xinput_stick_pair for the SDL2 backend. Release builds read pads
@@ -817,8 +832,23 @@ static void pad_ps4_refresh_users(void)
 
 static unsigned long long pad_now_ms(void);
 
+/* The dead zone on a stick of 0..255 with 128 at rest: exactly the bytes read when there is none (the default). */
+static void pad_ps4_deadzone(u8* x, u8* y)
+{
+    if (s_pad_deadzone <= 0.0f) return;
+    int v[2] = { (int)*x - 128, (int)*y - 128 };
+    for (int i = 0; i < 2; i++) v[i] = v[i] >= 0 ? v[i] * 32767 / 127 : v[i] * 256;
+    pad_deadzone_apply(&v[0], &v[1]);
+    for (int i = 0; i < 2; i++) {
+        v[i] = v[i] >= 0 ? (v[i] * 127 + 16383) / 32767 : -((-v[i] + 128) / 256);
+        v[i] = v[i] < -128 ? 0 : v[i] > 127 ? 255 : v[i] + 128;
+    }
+    *x = (u8)v[0]; *y = (u8)v[1];
+}
+
 static void pad_poll_ps4(void)
 {
+    pad_deadzone_load();
     const unsigned long long now = pad_now_ms();
     if (!s_ps4_users_ms || now - s_ps4_users_ms >= 2000) {
         s_ps4_users_ms = now;
@@ -859,6 +889,8 @@ static void pad_poll_ps4(void)
         st->analog_ly = d.leftStick.y;
         st->analog_rx = d.rightStick.x;
         st->analog_ry = d.rightStick.y;
+        pad_ps4_deadzone(&st->analog_lx, &st->analog_ly);
+        pad_ps4_deadzone(&st->analog_rx, &st->analog_ry);
         st->trigger_l2 = d.analogButtons.l2;
         st->trigger_r2 = d.analogButtons.r2;
         st->press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
@@ -982,11 +1014,17 @@ static u32 pad_gow_r32(u32 a) { return vm_read32(a); }
  * directly. 0 = not found (or not exactly one). */
 #define GOW_ST_CONTINUE 0x1F8u
 #define GOW_ST_SKIP     0x2F8u
+#if PAD_BACKEND_PS4
+int ps4_vm_is_committed(uint32_t addr);   /* runtime/platform/ps4_vm.c: 1 = there is memory at this guest address */
+#endif
 static int pad_gow_is_menu_client(u32 c)
 {
-    if (c < 0x10000000u || c >= 0x20000000u || pad_gow_r32(c + 4) != 0x00661928u) return 0;
+    if (c < 0x10000000u || c >= 0x20000000u - 0x58u || pad_gow_r32(c + 4) != 0x00661928u) return 0;
     const u32 scr = pad_gow_r32(c + 0x38);
-    if (scr < 0x10000000u || scr >= 0x20000000u) return 0;
+    if (scr < 0x10000000u || scr >= 0x20000000u - 16u) return 0;
+#if PAD_BACKEND_PS4
+    if (!ps4_vm_is_committed(scr) || !ps4_vm_is_committed(scr + 12u)) return 0;
+#endif
     return pad_gow_r32(scr) == 0x00010012u && pad_gow_r32(scr + 4) == 0x20121217u &&
            pad_gow_r32(scr + 8) == 0x0000FB80u && pad_gow_r32(scr + 12) == 0x00000EF8u;
 }
@@ -1009,6 +1047,21 @@ static u32 pad_gow_find_cursor(void)
         }
         if (gend <= ga) break;
         ga = gend;
+    }
+    return n == 1 ? found : 0;
+#elif PAD_BACKEND_PS4
+    /* The same scan over the guest pages that exist (16 KiB steps, the host's page). Once per opening of the pause menu,
+     * with the game paused under it. */
+    u32 found = 0; int n = 0;
+    for (u32 ga = 0x10000000u; ga < 0x20000000u; ga += 0x4000u) {
+        if (!ps4_vm_is_committed(ga)) continue;
+        const u32* w = (const u32*)(vm_base + ga);
+        for (u32 k = 1; k < 0x4000u / 4; k++)
+            if (w[k] == 0x28196600u) {                   /* 0x00661928 big-endian */
+                const u32 c = ga + 4 * (k - 1);
+                if ((c & 0x3FFFu) > 0x4000u - 0x58u && !ps4_vm_is_committed(c + 0x57u)) continue;   /* it ends on the next page */
+                if (pad_gow_is_menu_client(c) && pad_gow_r32(c + 0x54)) { found = c; n++; }
+            }
     }
     return n == 1 ? found : 0;
 #else
@@ -1118,15 +1171,23 @@ static void pad_gow_menu_trace(void)
     if (v != last) { printf("[cellPad] menu trace: client 0x%08X state 0x%X\n", cur, v); fflush(stdout); last = v; }
 }
 
+static volatile int s_skip_movies = -1;   /* -1: PS3_SKIP_MOVIES not read yet; the in-game menu switches it while playing */
+int cellPad_skip_movies(void)
+{
+    if (s_skip_movies < 0) { const char* e = getenv("PS3_SKIP_MOVIES"); s_skip_movies = e && e[0] == '1'; }
+    return s_skip_movies;
+}
+void cellPad_set_skip_movies(int on) { s_skip_movies = on ? 1 : 0; }
 static void pad_movie_skip(void)
 {
-    static int on = -1; static u16 button = CELL_PAD_CTRL_CROSS;
-    if (on < 0) {
-        const char* e = getenv("PS3_SKIP_MOVIES");
-        on = e && e[0] == '1';
+    static int said_on = -1; static u16 button = CELL_PAD_CTRL_CROSS;
+    const int on = cellPad_skip_movies();
+    if (on != said_on) {
         const char* b = getenv("PS3_SKIP_MOVIES_BUTTON");
         if (b && *b) button = (u16)strtoul(b, NULL, 0);
         if (on) printf("[cellPad] movies are skipped (button 0x%04X)\n", button);
+        else if (said_on > 0) printf("[cellPad] movies are not skipped any more\n");
+        said_on = on;
     }
     if (!on) return;
     extern volatile unsigned long long g_vdec_seq_start_ms, g_vdec_last_au_ms;
@@ -2032,12 +2093,17 @@ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
  * game asked for vibration continuously (the Ouroboros amulet): every call went to the pad. Now a new vibration is sent
  * only when its strength changes, or to keep it going (every 80 ms while on), so the radio is not flooded.
  * PS3_PAD_RUMBLE=0 turns vibration off; PS3_PAD_RUMBLE=2 sends every call as before. */
+static volatile int s_rumble_mode = -1;   /* the in-game menu switches it while playing (cellPad_set_rumble) */
 static int pad_rumble_mode(void)
 {
-    static int m = -1;
-    if (m < 0) { const char* e = getenv("PS3_PAD_RUMBLE"); m = (e && *e) ? atoi(e) : 1;
-                 printf("[cellPad] vibration: %s (PS3_PAD_RUMBLE=%d)\n", m == 0 ? "off" : m == 2 ? "every call" : "on change, 80 ms keep-alive", m); }
-    return m;
+    if (s_rumble_mode < 0) {
+        const char* e = getenv("PS3_PAD_RUMBLE");
+        int m = (e && *e) ? atoi(e) : 1;
+        if (m < 0) m = 1;
+        s_rumble_mode = m;
+        printf("[cellPad] vibration: %s (PS3_PAD_RUMBLE=%d)\n", m == 0 ? "off" : m == 2 ? "every call" : "on change, 80 ms keep-alive", m);
+    }
+    return s_rumble_mode;
 }
 /* 1: send this one; 0: skip it (same strength as the last one sent, sent less than 80 ms ago). */
 static int pad_rumble_should_send(u32 port, unsigned lo, unsigned hi)
@@ -2045,12 +2111,60 @@ static int pad_rumble_should_send(u32 port, unsigned lo, unsigned hi)
     static unsigned last_lo[CELL_PAD_MAX_PORT_NUM], last_hi[CELL_PAD_MAX_PORT_NUM];
     static unsigned long long last_ms[CELL_PAD_MAX_PORT_NUM];
     const int m = pad_rumble_mode();
-    if (m == 0) return 0;
-    if (m == 2) return 1;
+    if (m == 0) {   /* off: only the end of a vibration that was still running when it was switched off */
+        if (lo || hi || !(last_lo[port] || last_hi[port])) return 0;
+        last_lo[port] = last_hi[port] = 0;
+        return 1;
+    }
+    if (m == 2) { last_lo[port] = lo; last_hi[port] = hi; return 1; }
     const unsigned long long now = (unsigned long long)GetTickCount64();
     if (lo == last_lo[port] && hi == last_hi[port] && (lo == 0 && hi == 0 ? 1 : now - last_ms[port] < 80)) return 0;
     last_lo[port] = lo; last_hi[port] = hi; last_ms[port] = now;
     return 1;
+}
+
+static void pad_rumble_send(u32 port_no, unsigned large, unsigned small)
+{
+#if PAD_BACKEND_XINPUT
+    /* Map to XInput vibration */
+    if (port_no < PAD_MAX_HOST_PORTS && s_host_state[port_no].connected) {
+        XINPUT_VIBRATION vib;
+        vib.wLeftMotorSpeed  = (WORD)(large * 257);
+        vib.wRightMotorSpeed = (WORD)(small * 257);
+        XInputSetState((DWORD)port_no, &vib);
+    }
+#endif
+
+#if PAD_BACKEND_SDL2
+    if (port_no < PAD_MAX_HOST_PORTS && s_sdl_controllers[port_no]) {
+        SDL_GameControllerRumble(
+            s_sdl_controllers[port_no],
+            (Uint16)(large * 257),
+            (Uint16)(small * 257),
+            200 /* duration ms: longer than the 80 ms keep-alive, so a held vibration does not stutter */
+        );
+    }
+#endif
+
+#if PAD_BACKEND_PS4
+    if (port_no < PAD_MAX_HOST_PORTS && s_ps4_handle[port_no] >= 0) {
+        /* The DualShock 4 takes 0..255 per motor, held until the next call. */
+        OrbisPadVibeParam vibe;
+        vibe.lgMotor = (uint8_t)large;
+        vibe.smMotor = small ? 255 : 0;
+        scePadSetVibration(s_ps4_handle[port_no], &vibe);
+    }
+#endif
+    (void)port_no; (void)large; (void)small;
+}
+
+/* The in-game menu: vibration on / off while playing. Off also ends one that is running (the consoles' pads hold it). */
+int cellPad_rumble(void) { return pad_rumble_mode() != 0; }
+void cellPad_set_rumble(int on)
+{
+    const int was = pad_rumble_mode();
+    s_rumble_mode = on ? (was ? was : 1) : 0;
+    if (was && !on) for (u32 i = 0; i < PAD_MAX_HOST_PORTS; i++) pad_rumble_send(i, 0, 0);
 }
 
 s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
@@ -2065,39 +2179,8 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
     {   /* skip repeats (see pad_rumble_should_send) */
         const unsigned lo = (unsigned)param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE], hi = (unsigned)param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL];
         if (!pad_rumble_should_send(port_no, lo, hi)) return CELL_OK;
+        pad_rumble_send(port_no, lo, hi);
     }
-
-#if PAD_BACKEND_XINPUT
-    /* Map to XInput vibration */
-    if (port_no < PAD_MAX_HOST_PORTS && s_host_state[port_no].connected) {
-        XINPUT_VIBRATION vib;
-        vib.wLeftMotorSpeed  = (WORD)(param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE] * 257);
-        vib.wRightMotorSpeed = (WORD)(param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL] * 257);
-        XInputSetState((DWORD)port_no, &vib);
-    }
-#endif
-
-#if PAD_BACKEND_SDL2
-    if (port_no < PAD_MAX_HOST_PORTS && s_sdl_controllers[port_no]) {
-        SDL_GameControllerRumble(
-            s_sdl_controllers[port_no],
-            (Uint16)(param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE] * 257),
-            (Uint16)(param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL] * 257),
-            200 /* duration ms: longer than the 80 ms keep-alive, so a held vibration does not stutter */
-        );
-    }
-#endif
-
-#if PAD_BACKEND_PS4
-    if (port_no < PAD_MAX_HOST_PORTS && s_ps4_handle[port_no] >= 0) {
-        /* The DualShock 4 takes 0..255 per motor, held until the next call. */
-        OrbisPadVibeParam vibe;
-        vibe.lgMotor = (uint8_t)param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE];
-        vibe.smMotor = param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL] ? 255 : 0;
-        scePadSetVibration(s_ps4_handle[port_no], &vibe);
-    }
-#endif
-
     return CELL_OK;
 }
 

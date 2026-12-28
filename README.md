@@ -181,7 +181,9 @@ The game pauses while the menu is open. **L1 / R1** changes the page, **up / dow
 | **Display** | Internal resolution (HD, 2K, 4K; after a restart), VSync, Dynamic shadows |
 | **Upscaling** | AMD FSR 3.1 (anti-aliasing), Upscaler (bilinear, FSR 1, FSR 3 frame generation 2x / 3x), Edge smoothing (SMAA) |
 | **Frame rate** | Frame rate limit (none, 30, 40, 45, 60), FPS counter |
-| **Image** | Sharpening, Colour vibrance, Anisotropic filtering |
+| **Image** | Sharpening, Colour vibrance, Anisotropic filtering, Depth of field, Motion blur, Ambient occlusion |
+| **Game** | Vibration, Stick dead zone, Skip cutscenes, Trophy pop-ups |
+| **Cheats** | God Mode, Health Regeneration, Infinite Magic, Infinite Rage, No Cooldown, Red Orbs x10, Unlock All (off again after a restart) |
 | **Diagnostics** | Profiler, Performance log, Hitch log |
 | **About** | Who made the port, and its version |
 

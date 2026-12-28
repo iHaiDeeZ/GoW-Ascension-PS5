@@ -66,9 +66,11 @@ void cellPad_menu_combo_counters(long long* strip_reads, long long* pend_reads, 
 /* Esc belongs to the panel while it is open (rsx_host_window.h reads it in the window procedure). */
 __declspec(selectany) volatile long g_rsx_menu_owns_esc;
 
-/* One game patch switched in the running game (host/ascension_patches.cpp: only patches of one instruction word).
+/* One game patch switched in the running game (host/ascension_patches.cpp: patches of one instruction word, and the three cheats
+ * it names in patch_words_apart; none that is not fair online while PS3_MPNET is on).
  * on = -1 asks whether it can be switched. A build without it links ld_menu_patch_set_none (-1: cannot). */
 int ascension_patch_set(const char* name, int on);
+int mpnet_on(void); int mpnet_patch_fair(const char* name);   /* ../network/mpnet.c */
 int ld_menu_patch_set_none(const char* name, int on) { (void)name; (void)on; return -1; }
 #pragma comment(linker, "/alternatename:ascension_patch_set=ld_menu_patch_set_none")
 
@@ -95,6 +97,9 @@ int ps4_hot_profiler_enabled(void) __attribute__((weak));
 static int ld_fgui_usable(void);   /* ovl3: the overlay's own layer under frame generation (below) */
 enum { MR_FSR, MR_SMAA, MR_SHARP, MR_VIB, MR_VSYNC, MR_CAP, MR_PERF, MR_RS, MR_ANISO, MR_SHADOW,
        MR_UPSCALER, MR_PROF, MR_PERFLOG, MR_HITCH,   /* the quick menu (2026-12-03): the consoles' rows */
+       MR_DOF, MR_BLUR, MR_AO,                       /* 2026-12-28: the game's own effects, ambient occlusion */
+       MR_RUMBLE, MR_DEADZONE, MR_SKIP, MR_TROPHY,   /* the Game page */
+       MR_C_GOD, MR_C_HEALTH, MR_C_MAGIC, MR_C_RAGE, MR_C_COOLDOWN, MR_C_ORBS, MR_C_UNLOCK,   /* the Cheats page */
        MR_N };
 typedef struct { const char* val; const char* text; } ld_menu_choice;
 /* The launcher's keys and values (launcher/app/config.py: FSR_MODES, ON_OFF, SHARPEN_LEVELS, VIBRANCE_LEVELS,
@@ -122,6 +127,45 @@ static const ld_menu_choice k_menu_cap_c[] = { {"0", "Unlocked (no limit)"}, {"3
                                                {"60", "60 FPS"} };
 static const ld_menu_choice k_menu_rs_c[] = { {"100", "HD - 1280 x 720"}, {"200", "2K - 2560 x 1440"}, {"300", "4K - 3840 x 2160"} };
 static const ld_menu_choice k_menu_hitch[] = { {"0", "Off"}, {"40", "On"} };
+
+/* ---- 2026-12-28: what else can change while the game runs ----------------------------------------------------------
+ * The Game page (libs/input/cellPad.c, rsx_trophy_toast.inc) and ambient occlusion (rsx_ao.inc). */
+static const ld_menu_choice k_menu_dz[] = { {"0", "Off"}, {"5", "5%"}, {"10", "10%"}, {"15", "15%"}, {"20", "20%"}, {"24", "24%"},
+                                            {"30", "30%"}, {"40", "40%"} };
+int cellPad_deadzone(void);     void cellPad_set_deadzone(int percent);
+int cellPad_rumble(void);       void cellPad_set_rumble(int on);
+int cellPad_skip_movies(void);  void cellPad_set_skip_movies(int on);
+static int ld_toast_on(void);   static void ld_toast_set(int on);
+/* Rows that switch one of the game's patches in the running game (host/ascension_patches.cpp ascension_patch_set: the
+ * translated code reads the patched word every time it runs there). off_patch: the patch is a "Disable ..." one, on when
+ * the row is off. Cheats are of this session only: never written to the settings file, so every start is a clean one
+ * (PS3_PATCHES can still start the game with them). */
+static const struct { int id; const char* patch; int off_patch; const char* label; const char* key; const char* desc; } k_menu_patch[] = {
+    { MR_DOF, "Disable Depth of Field", 1, "Depth of field", "dof",
+      "Blurs what is far away, as on the PS3. Costs speed in busy scenes." },
+    { MR_BLUR, "Disable Motion Blur", 1, "Motion blur", "motion_blur",
+      "Blurs fast movement, as on the PS3. Costs speed in busy scenes." },
+    { MR_C_GOD, "Cheat: God Mode", 0, "God Mode", "cheat_god",
+      "Kratos takes no damage from hits. Falls and some traps can still kill him." },
+    { MR_C_HEALTH, "Cheat: Health Regeneration", 0, "Health Regeneration", "cheat_health",
+      "Health slowly refills while Kratos is alive." },
+    { MR_C_MAGIC, "Cheat: Infinite Magic", 0, "Infinite Magic", "cheat_magic",
+      "The magic meter never drains." },
+    { MR_C_RAGE, "Cheat: Infinite Rage", 0, "Infinite Rage", "cheat_rage",
+      "The rage meter stays full." },
+    { MR_C_COOLDOWN, "Cheat: No Cooldown", 0, "No Cooldown", "cheat_cooldown",
+      "Items and abilities are ready again at once. Experimental." },
+    { MR_C_ORBS, "Cheat: Red Orbs x10", 0, "Red Orbs x10", "cheat_orbs",
+      "Ten times the red orbs." },
+    { MR_C_UNLOCK, "Cheat: Unlock All", 0, "Unlock All", "cheat_unlock",
+      "Titan difficulty, New Game+ with costumes and artifacts, extras. Locked again when off." },
+};
+#define LD_MENU_PATCH_N ((int)(sizeof k_menu_patch / sizeof k_menu_patch[0]))
+static int ld_menu_patch_of(int id)
+{
+    for (int i = 0; i < LD_MENU_PATCH_N; i++) if (k_menu_patch[i].id == id) return i;
+    return -1;
+}
 
 /* ---- the Upscaler row (the consoles): one line per option -------------------------------------------------------
  * The hook for the upscaling work (FSR 1 / FSR 3 frame generation on the consoles). An option is the value saved
@@ -157,6 +201,7 @@ typedef struct {
     int changed;       /* changed in this session: written to the settings file */
     char custom[24];   /* what to show for cur = -1 */
     int pinned;        /* env.txt sets its switch at every start (LD_MENU_PINNED, the consoles) */
+    int session;       /* 1: of this session only, never saved (the cheats) */
 } ld_menu_row;
 
 static struct {
@@ -191,6 +236,7 @@ static struct {
     /* the quick menu (2026-12-03) */
     int chord_armed; unsigned long long chord_since;   /* L1+L2+L3+R1+R2+R3 while open: let go once, then held */
     int ups_req, ups_start, ups_live; char ups_why[160]; /* the upscaler: asked for (-1 none), started with, running */
+    unsigned patch_ok;                  /* bit i: k_menu_patch[i] can be switched in this game */
 } s_menu = { 0 };
 
 static int ld_menu_is_open(void) { return s_menu.open; }   /* the About line hides under the panel */
@@ -537,6 +583,106 @@ static const ld_menu_tr k_menu_tr[] = {   /* generated by host/ovl/tools/ovl4_tr
     { "FSR anti-aliasing could not start in this session (see the log).",
       "El antialiasing FSR no pudo arrancar en esta sesi\xC3\xB3n (ver el registro).",
       "O anti-aliasing FSR n\xC3\xA3o p\xC3\xB4" "de iniciar nesta sess\xC3\xA3o (veja o log)." },   /* v00.93 */
+    /* 2026-12-28: the game's effects, the Game and the Cheats page */
+    { "Game",
+      "Juego",
+      "Jogo" },
+    { "Cheats",
+      "Trucos",
+      "Trapa\xC3\xA7" "as" },
+    { "Depth of field",
+      "Profundidad de campo",
+      "Profundidade de campo" },
+    { "Ambient occlusion",
+      "Oclusi\xC3\xB3n ambiental",
+      "Oclus\xC3\xA3o de ambiente" },
+    { "Vibration",
+      "Vibraci\xC3\xB3n",
+      "Vibra\xC3\xA7\xC3\xA3o" },
+    { "Stick dead zone",
+      "Zona muerta de los sticks",
+      "Zona morta dos anal\xC3\xB3gicos" },
+    { "Skip cutscenes",
+      "Saltar los v\xC3\xAD" "deos",
+      "Pular os v\xC3\xAD" "deos" },
+    { "Trophy pop-ups",
+      "Avisos de trofeos",
+      "Avisos de trof\xC3\xA9us" },
+    { "God Mode",
+      "Modo dios",
+      "Modo deus" },
+    { "Health Regeneration",
+      "Regeneraci\xC3\xB3n de salud",
+      "Regenera\xC3\xA7\xC3\xA3o de vida" },
+    { "Infinite Magic",
+      "Magia infinita",
+      "Magia infinita" },
+    { "Infinite Rage",
+      "Ira infinita",
+      "F\xC3\xBAria infinita" },
+    { "No Cooldown",
+      "Sin tiempo de espera",
+      "Sem tempo de recarga" },
+    { "Red Orbs x10",
+      "Orbes rojos x10",
+      "Orbes vermelhos x10" },
+    { "Unlock All",
+      "Desbloquear todo",
+      "Desbloquear tudo" },
+    { "Blurs what is far away, as on the PS3. Costs speed in busy scenes.",
+      "Desenfoca lo que est\xC3\xA1 lejos, como en la PS3. Resta velocidad en escenas cargadas.",
+      "Desfoca o que est\xC3\xA1 longe, como no PS3. Custa velocidade em cenas cheias." },
+    { "Blurs fast movement, as on the PS3. Costs speed in busy scenes.",
+      "Desenfoca los movimientos r\xC3\xA1pidos, como en la PS3. Resta velocidad en escenas cargadas.",
+      "Desfoca os movimentos r\xC3\xA1pidos, como no PS3. Custa velocidade em cenas cheias." },
+    { "Kratos takes no damage from hits. Falls and some traps can still kill him.",
+      "Los golpes no da\xC3\xB1" "an a Kratos. Las ca\xC3\xAD" "das y algunas trampas a\xC3\xBAn pueden matarlo.",
+      "Os golpes n\xC3\xA3o ferem Kratos. Quedas e algumas armadilhas ainda podem mat\xC3\xA1-lo." },
+    { "Health slowly refills while Kratos is alive.",
+      "La salud se rellena poco a poco mientras Kratos vive.",
+      "A vida se recupera aos poucos enquanto Kratos est\xC3\xA1 vivo." },
+    { "The magic meter never drains.",
+      "La barra de magia nunca baja.",
+      "A barra de magia nunca baixa." },
+    { "The rage meter stays full.",
+      "La barra de ira est\xC3\xA1 siempre llena.",
+      "A barra de f\xC3\xBAria fica sempre cheia." },
+    { "Items and abilities are ready again at once. Experimental.",
+      "Los objetos y habilidades vuelven a estar listos al instante. Experimental.",
+      "Itens e habilidades ficam prontos de novo na hora. Experimental." },
+    { "Ten times the red orbs.",
+      "Diez veces m\xC3\xA1s orbes rojos.",
+      "Dez vezes mais orbes vermelhos." },
+    { "Titan difficulty, New Game+ with costumes and artifacts, extras. Locked again when off.",
+      "Dificultad Tit\xC3\xA1n, Nueva partida+ con trajes y artefactos, extras. Se bloquean al apagarlo.",
+      "Dificuldade Tit\xC3\xA3, Novo jogo+ com trajes e artefatos, extras. Bloqueiam ao desligar." },
+    { "Soft shadows in corners and under objects, not in the PS3 game. Costs some speed.",
+      "Sombras suaves en rincones y bajo los objetos, no estaban en la PS3. Resta algo de velocidad.",
+      "Sombras suaves nos cantos e sob os objetos, n\xC3\xA3o havia no PS3. Custa um pouco de velocidade." },
+    { "Ambient occlusion could not start in this session (see the log).",
+      "La oclusi\xC3\xB3n ambiental no pudo arrancar en esta sesi\xC3\xB3n (ver el registro).",
+      "A oclus\xC3\xA3o de ambiente n\xC3\xA3o p\xC3\xB4" "de iniciar nesta sess\xC3\xA3o (veja o log)." },
+    { "Off: the controller never vibrates.",
+      "Desactivado: el mando nunca vibra.",
+      "Desligado: o controle nunca vibra." },
+    { "Small stick movements are ignored. Raise it if Kratos walks by himself.",
+      "Se ignoran los movimientos peque\xC3\xB1os. S\xC3\xBA" "bela si Kratos camina solo.",
+      "Movimentos pequenos s\xC3\xA3o ignorados. Aumente se Kratos andar sozinho." },
+    { "Skips the recorded videos by itself. Scenes played by the game itself still run.",
+      "Salta los v\xC3\xAD" "deos grabados autom\xC3\xA1ticamente. Las escenas del propio juego siguen.",
+      "Pula os v\xC3\xAD" "deos gravados sozinho. As cenas do pr\xC3\xB3prio jogo continuam." },
+    { "The card shown when you earn a trophy.",
+      "La tarjeta que aparece al ganar un trofeo.",
+      "O cart\xC3\xA3o que aparece ao ganhar um trof\xC3\xA9u." },
+    { "Cheats are off again after a restart",
+      "Los trucos se apagan al reiniciar",
+      "As trapa\xC3\xA7" "as desligam ao reiniciar" },
+    { "Not available: this game version has no such switch.",
+      "No disponible: esta versi\xC3\xB3n del juego no lo permite.",
+      "N\xC3\xA3o dispon\xC3\xADvel: esta vers\xC3\xA3o do jogo n\xC3\xA3o permite." },
+    { "Not available while online mode is on.",
+      "No disponible con el modo en l\xC3\xADnea activado.",
+      "N\xC3\xA3o dispon\xC3\xADvel com o modo online ativado." },
 };
 static const char* ML(const char* en)
 {
@@ -560,14 +706,17 @@ static int ld_menu_prof_ok(void)   /* the kit's profiler is in this build */
     return 0;
 #endif
 }
-/* Whether this build shows row id: the PC has AMD FSR 3.1, the consoles the upscaler and the Diagnostics page. */
+/* Whether this build shows row id: the PC has AMD FSR 3.1, the consoles the upscaler, the Diagnostics page, the Game and Cheats pages and the
+ * game's own effects. (On the PC the launcher has most of these and would not take a change from here over; vibration and the
+ * trophy pop-ups have only their variables there, PS3_PAD_RUMBLE and LD_TROPHY_POPUP.) */
 static int ld_menu_row_shown(int id)
 {
     switch (id) {
     case MR_FSR: return !LD_MENU_CONSOLE || LD_MENU_PS5_AA;
     case MR_UPSCALER: case MR_PERFLOG: case MR_HITCH: return LD_MENU_CONSOLE;
+    case MR_AO: case MR_RUMBLE: case MR_DEADZONE: case MR_SKIP: case MR_TROPHY: return LD_MENU_CONSOLE;
     case MR_PROF: return ld_menu_prof_ok();
-    default: return 1;
+    default: return LD_MENU_CONSOLE || ld_menu_patch_of(id) < 0;
     }
 }
 static int ld_menu_ups_find(const char* v)
@@ -866,7 +1015,22 @@ static void ld_menu_row_info(int id, char* val, size_t nval, int* grey, const ch
     case MR_ANISO: d = "Keeps textures sharp at steep angles; costs little."; break;
     case MR_SHADOW: if (!cellPad_no_shadows_ok()) { *grey = 1; *tag = ""; w = 1; d = "Not available: this game version has no shadow switch."; break; }
         d = "Real-time shadows. Off: the scene looks brighter and flatter."; break;
-    default: break;
+    case MR_AO:
+        d = "Soft shadows in corners and under objects, not in the PS3 game. Costs some speed.";
+        if (ld_ao_failed()) { *grey = 1; *tag = ""; w = 1; snprintf(val, nval, "%s", ML("Off"));
+                              d = "Ambient occlusion could not start in this session (see the log)."; }
+        break;
+    case MR_RUMBLE: d = "Off: the controller never vibrates."; break;
+    case MR_DEADZONE: d = "Small stick movements are ignored. Raise it if Kratos walks by himself."; break;
+    case MR_SKIP: d = "Skips the recorded videos by itself. Scenes played by the game itself still run."; break;
+    case MR_TROPHY: d = "The card shown when you earn a trophy."; break;
+    default: {
+        const int p = ld_menu_patch_of(id);
+        if (p < 0) break;
+        d = k_menu_patch[p].desc;
+        if (!((s_menu.patch_ok >> p) & 1u)) { *grey = 1; *tag = ""; w = 1;
+            d = mpnet_on() && !mpnet_patch_fair(k_menu_patch[p].patch) ? "Not available while online mode is on." : "Not available: this game version has no such switch."; }
+        break; }
     }
     /* the consoles: env.txt sets this row's switch at every start, so a change here does not outlive the session */
     if (r->pinned && !*grey) { d = "env.txt sets this at every start: a change here lasts until the game restarts."; w = 1; }
@@ -904,7 +1068,21 @@ static void ld_menu_apply(int id)
                    s_reuse.valid = 0;       /* the level is part of the sampler key: the next draws ask for new states */
                    break;
     case MR_SHADOW: cellPad_set_no_shadows(atoi(v) != 0); break;                     /* the pad poll writes the game's word */
-    default: break;                                                                   /* at the next start */
+    case MR_AO:    ld_ao_set(atoi(v) != 0); break;                                    /* from the next scene drawn */
+    case MR_RUMBLE: cellPad_set_rumble(atoi(v) != 0); break;
+    case MR_DEADZONE: cellPad_set_deadzone(atoi(v)); break;
+    case MR_SKIP:  cellPad_set_skip_movies(atoi(v) != 0); break;
+    case MR_TROPHY: ld_toast_set(atoi(v) != 0); break;
+    default: {                                                                        /* a patch; else at the next start */
+        const int p = ld_menu_patch_of(id);
+        if (p < 0) break;
+        const int on = atoi(v) != 0;
+        if (ascension_patch_set(k_menu_patch[p].patch, k_menu_patch[p].off_patch ? !on : on) != 1) {
+            s_menu.patch_ok &= ~(1u << p);          /* the row goes grey and back to what the game runs with */
+            s_menu.row[id].cur = !on;
+            fprintf(stderr, "[menu] %s could not be switched in the running game\n", k_menu_patch[p].patch);
+        }
+        break; }
     }
 }
 static void ld_menu_save(void);
@@ -930,8 +1108,9 @@ static int ld_menu_change(int id, int dir, int to)
     if (n == r->cur) return 0;
     const char* old = r->cur >= 0 ? r->ch[r->cur].val : r->custom;
     fprintf(stderr, "[menu] %s: %s -> %s (%s)\n", r->key, old, r->ch[n].val, r->live ? "at once" : "at next start");
-    r->cur = n; r->changed = 1;
-    s_menu.unsaved = 1; s_menu.dirty = 1;
+    r->cur = n;
+    if (!r->session) { r->changed = 1; s_menu.unsaved = 1; }   /* a cheat is never saved */
+    s_menu.dirty = 1;
     ld_menu_apply(id);
     ld_menu_save();   /* at every change (the file is tiny): nothing is lost when the game is closed with the panel open */
     return 1;
@@ -1095,7 +1274,18 @@ static const struct { const char* key; const char* env; const ld_menu_choice* ch
     { "upscaler", "LD_UPSCALER", NULL, 0 },           /* its values: k_menu_upscalers */
     { "profiler", "GOWA_PROFILER", k_menu_onoff, 2 }, { "perf_log", "LD_PERF_LOG", k_menu_onoff, 2 },
     { "hitch_log", "LD_HITCH_MS", k_menu_hitch, 2 },
+    { "ambient_occlusion", "LD_AO", k_menu_onoff, 2 }, { "trophy_popup", "LD_TROPHY_POPUP", k_menu_onoff, 2 },
+    { "pad_rumble", "PS3_PAD_RUMBLE", k_menu_onoff, 2 }, { "pad_deadzone", "PS3_PAD_DEADZONE", k_menu_dz, 8 },
+    { "skip_movies", "PS3_SKIP_MOVIES", k_menu_onoff, 2 },
+    /* the platform layer leaves the "Disable ..." patch out of its default PS3_PATCHES for "1" (gowa_ps4.cpp); a
+     * PS3_PATCHES line in env.txt decides both itself */
+    { "dof", "GOWA_DOF", k_menu_onoff, 2 }, { "motion_blur", "GOWA_MOTION_BLUR", k_menu_onoff, 2 },
 };
+static const char* ld_menu_env_was(int e)   /* what env.txt set for this row, or NULL */
+{
+    const char* v = getenv(k_menu_env[e].env);
+    return v ? v : !strcmp(k_menu_env[e].key, "dof") || !strcmp(k_menu_env[e].key, "motion_blur") ? getenv("PS3_PATCHES") : NULL;
+}
 #define LD_MENU_ENV_N ((int)(sizeof k_menu_env / sizeof k_menu_env[0]))
 typedef struct { int pinned[LD_MENU_ENV_N]; int fps_ok, set; char used[512], kept[512], bad[256]; } ld_menu_boot_ctx;
 static void ld_menu_boot_cat(char* dst, size_t cap, const char* fmt, const char* a, const char* b, const char* c)
@@ -1114,7 +1304,8 @@ static void ld_menu_boot_kv(void* ctx, const char* key, const char* val)
     else ok = ld_menu_ups_find(val) >= 0;
     if (!ok || (!strcmp(key, "fps_cap") && !c->fps_ok)) { ld_menu_boot_cat(c->bad, sizeof c->bad, "%s%s=%s%s", key, val, ""); return; }
     const char* env = k_menu_env[e].env;
-    if (c->pinned[e]) { ld_menu_boot_cat(c->kept, sizeof c->kept, "%s%s (env.txt %s=%s)", key, env, getenv(env)); return; }
+    if (c->pinned[e]) { const char* was = ld_menu_env_was(e);
+                        ld_menu_boot_cat(c->kept, sizeof c->kept, "%s%s (env.txt %s=%s)", key, env, was ? was : ""); return; }
     setenv(env, val, 1);
     if (!strcmp(key, "fps_cap") && !getenv("LD_PERF_OVERLAY_FPS"))   /* the FPS counter's target, as the launcher sets it */
         setenv("LD_PERF_OVERLAY_FPS", atoi(val) > 0 ? val : "60", 1);
@@ -1128,7 +1319,7 @@ int ld_menu_settings_boot(const char* path, int fps_unlocked)
     c.fps_ok = fps_unlocked;
     char pinned[384] = "";
     for (int e = 0; e < LD_MENU_ENV_N; e++)
-        if ((c.pinned[e] = getenv(k_menu_env[e].env) != NULL)) {
+        if ((c.pinned[e] = ld_menu_env_was(e) != NULL)) {
             const size_t l = strlen(pinned);
             snprintf(pinned + l, sizeof pinned - l, "%s%s", l ? "," : "", k_menu_env[e].key);
         }
@@ -1162,19 +1353,22 @@ int ld_menu_settings_boot(const char* path, int fps_unlocked)
  * The picture is made on a worker thread from a snapshot of what it shows (ld_menu_view): opening the panel or changing a
  * value never stalls a frame; a frame only copies a finished picture into a texture. */
 enum { MKIND_PICK, MKIND_SLIDER, MKIND_TOGGLE };
-enum { MC_DISPLAY, MC_UPSCALE, MC_FPS, MC_IMAGE, MC_DIAG, MC_ABOUT, MC_N };
+enum { MC_DISPLAY, MC_UPSCALE, MC_FPS, MC_IMAGE, MC_GAME, MC_CHEATS, MC_DIAG, MC_ABOUT, MC_N };
 #define LD_MENU_MAXCAT MC_N
-static const struct { const char* name; unsigned short icon; int rows[3]; int n; } k_menu_cat_all[MC_N] = {
+#define LD_MENU_MAXROW 7   /* rows on one page: up to five at the full height, six and seven closer together */
+static const struct { const char* name; unsigned short icon; int rows[LD_MENU_MAXROW]; int n; } k_menu_cat_all[MC_N] = {
     { "Display",     0xE7F4, { MR_RS, MR_VSYNC, MR_SHADOW }, 3 },        /* Segoe MDL2 Assets: TVMonitor */
     { "Upscaling",   0xE740, { MR_FSR, MR_UPSCALER, MR_SMAA }, 3 },      /* FullScreen; FSR 3.1 (PC) or the upscaler */
     { "Frame rate",  0xEC4A, { MR_CAP, MR_PERF, 0 }, 2 },                /* SpeedHigh */
-    { "Image",       0xE790, { MR_SHARP, MR_VIB, MR_ANISO }, 3 },        /* Color */
+    { "Image",       0xE790, { MR_SHARP, MR_VIB, MR_ANISO, MR_DOF, MR_BLUR, MR_AO }, 6 },   /* Color */
+    { "Game",        0xE7FC, { MR_RUMBLE, MR_DEADZONE, MR_SKIP, MR_TROPHY }, 4 },            /* Game */
+    { "Cheats",      0xE945, { MR_C_GOD, MR_C_HEALTH, MR_C_MAGIC, MR_C_RAGE, MR_C_COOLDOWN, MR_C_ORBS, MR_C_UNLOCK }, 7 },   /* LightningBolt */
     { "Diagnostics", 0xE9D9, { MR_PROF, MR_PERFLOG, MR_HITCH }, 3 },     /* Diagnostic; the consoles */
     { "About",       0xE946, { 0 }, 0 },                                 /* Info; v00.90: no options, who made it */
 };
 /* The categories this build shows (ld_menu_cats_make, at the menu's start): the rows it has no use for left out
  * (ld_menu_row_shown), and a category left empty. id: MC_*. */
-static struct { const char* name; unsigned short icon; int id; int rows[3]; int n; } k_menu_cat[LD_MENU_MAXCAT];
+static struct { const char* name; unsigned short icon; int id; int rows[LD_MENU_MAXROW]; int n; } k_menu_cat[LD_MENU_MAXCAT];
 static int s_menu_ncat;
 static void ld_menu_cats_make(void)
 {
@@ -1198,6 +1392,7 @@ static int ld_menu_cat_of(int id)
 static int ld_menu_kind(int id)
 {
     return id == MR_SMAA || id == MR_VSYNC || id == MR_PERF || id == MR_SHADOW || id == MR_PROF || id == MR_PERFLOG || id == MR_HITCH
+           || id == MR_AO || id == MR_RUMBLE || id == MR_SKIP || id == MR_TROPHY || ld_menu_patch_of(id) >= 0
          ? MKIND_TOGGLE : id == MR_SHARP || id == MR_VIB ? MKIND_SLIDER : MKIND_PICK;
 }
 
@@ -1211,7 +1406,7 @@ typedef struct {
     char title[48], pill[48]; int paused;
     char save[128]; int save_bad;
     char cat[LD_MENU_MAXCAT][48]; int cat_sel, ncat;
-    ld_menu_vrow row[3]; int nrow, row_sel;
+    ld_menu_vrow row[LD_MENU_MAXROW]; int nrow, row_sel;
     char desc[320]; int desc_warn;
     char card_title[48], card_k[3][64], card_v[3][64]; int ncard;   /* "Active now": what runs at this moment */
     char open_hint[160];                /* how to open the panel (under the categories; up to three lines) */
@@ -1244,6 +1439,10 @@ static void ld_menu_view_make(ld_menu_view* v, u32 bw, u32 bh)
     snprintf(v->save, sizeof v->save, "%s", ML(!s_menu.wfile[0] ? (LD_MENU_CONSOLE ? "NOT saved: no settings file (PS3_INGAME_SETTINGS)"
                                                                                    : "NOT saved: start the game from the launcher")
                                                : s_menu.save_state < 0 ? "The settings file could not be written" : "Saved at once"));
+    if (k_menu_cat[s_menu.cat].id == MC_CHEATS) {   /* never saved, so nothing about the file */
+        v->save_bad = 0;
+        snprintf(v->save, sizeof v->save, "%s", ML("Cheats are off again after a restart"));
+    }
     for (int c = 0; c < s_menu_ncat; c++) snprintf(v->cat[c], sizeof v->cat[c], "%s", ML(k_menu_cat[c].name));
     v->ncat = s_menu_ncat;
     v->cat_sel = s_menu.cat;
@@ -1260,6 +1459,7 @@ static void ld_menu_view_make(ld_menu_view* v, u32 bw, u32 bh)
         o->kind = ld_menu_kind(id);
         if (o->kind == MKIND_TOGGLE)
             o->on = id == MR_VSYNC && live == 2 ? 1 : id == MR_SMAA && live == 1 ? 0 : id == MR_SHADOW ? r->cur == 0   /* on = shadows drawn (no_shadows "0") */
+                  : id == MR_AO && o->grey ? 0
                   : r->cur >= 0 ? atoi(r->ch[r->cur].val) != 0 : atoi(r->custom) != 0;   /* a custom LD_HITCH_MS: on */
         if (o->kind == MKIND_SLIDER) {
             const int x = r->cur >= 0 ? atoi(r->ch[r->cur].val) : atoi(r->custom);
@@ -1614,7 +1814,7 @@ static double s_mp_ms[3];   /* the last picture: shapes and text, upload buffer 
 /* The picture of view v, premultiplied RGBA in a new upload buffer (row pitch *pitch). The worker thread. */
 static int ld_menu_paint(const ld_menu_view* v, ID3D12Resource** up_out, u32* w_out, u32* h_out, u32* pitch_out, const char* dump)
 {
-    const double PW0 = 960.0, PH0 = 444.0, M0 = 18.0;   /* the panel at 720 lines, and the room for its shadow */
+    const double PW0 = 960.0, PH0 = 560.0, M0 = 18.0;   /* the panel at 720 lines, and the room for its shadow */
     double k = (double)v->bh / 720.0;
     if ((PW0 + 2.0 * M0) * k > (double)v->bw - 8.0) k = ((double)v->bw - 8.0) / (PW0 + 2.0 * M0);   /* a narrow window */
     if (k < 0.5) k = 0.5;
@@ -1707,9 +1907,10 @@ static int ld_menu_paint(const ld_menu_view* v, ID3D12Resource** up_out, u32* w_
     const float rx0 = X + U(256), rx1 = X + PW - U(28);
     mc_text(dc, s_mf.ctitle, rx0 + U(2), Y + U(100), c_gold, v->cat[v->cat_sel], 0, rx1 - rx0, 1);
     mc_rrect(m, rx0, Y + U(122), rx1, Y + U(123), 0.0f, c_line, 1.0f);
+    const double rpitch = v->nrow <= 5 ? 62.0 : 316.0 / v->nrow, rh = v->nrow <= 5 ? 54.0 : rpitch - 6.0;
     for (int i = 0; i < v->nrow; i++) {
         const ld_menu_vrow* o = &v->row[i];
-        const float y0 = Y + U(136) + (float)i * U(62), y1 = y0 + U(54), ym = (y0 + y1) * 0.5f;
+        const float y0 = Y + U(136) + (float)i * U(rpitch), y1 = y0 + U(rh), ym = (y0 + y1) * 0.5f;
         const int sel = i == v->row_sel;
         if (sel) {
             mc_rrect_ex(m, rx0, y0, rx1, y1, U(8), c_red, 0.92f, 0.50f, 0.0f, -1e9f, 1e9f);
@@ -2392,6 +2593,21 @@ static void ld_menu_init(void)
     if (g_ld_hitch_ms < 0) { const char* e = getenv("LD_HITCH_MS"); g_ld_hitch_ms = e ? atoi(e) : 40; }   /* as ld_present */
     snprintf(v, sizeof v, "%d", g_ld_hitch_ms > 0 ? g_ld_hitch_ms : 0);
     ld_menu_row_set(MR_HITCH, "Hitch log", "hitch_log", k_menu_hitch, 2, 1, v, "%s ms");
+    /* 2026-12-28: ambient occlusion, the Game page, the game's own effects and the cheats */
+    ld_menu_row_set(MR_AO, "Ambient occlusion", "ambient_occlusion", k_menu_onoff, 2, 1, ld_ao_on() ? "1" : "0", "%s");
+    ld_menu_row_set(MR_RUMBLE, "Vibration", "pad_rumble", k_menu_onoff, 2, 1, cellPad_rumble() ? "1" : "0", "%s");
+    snprintf(v, sizeof v, "%d", cellPad_deadzone());
+    ld_menu_row_set(MR_DEADZONE, "Stick dead zone", "pad_deadzone", k_menu_dz, 8, 1, v, "%s%%");
+    ld_menu_row_set(MR_SKIP, "Skip cutscenes", "skip_movies", k_menu_onoff, 2, 1, cellPad_skip_movies() ? "1" : "0", "%s");
+    ld_menu_row_set(MR_TROPHY, "Trophy pop-ups", "trophy_popup", k_menu_onoff, 2, 1, ld_toast_on() ? "1" : "0", "%s");
+    s_menu.patch_ok = 0;
+    for (int i = 0; i < LD_MENU_PATCH_N; i++) {
+        const int on = ascension_patch_on(k_menu_patch[i].patch) > 0;
+        ld_menu_row_set(k_menu_patch[i].id, k_menu_patch[i].label, k_menu_patch[i].key, k_menu_onoff, 2, 1,
+                        (k_menu_patch[i].off_patch ? !on : on) ? "1" : "0", "%s");
+        s_menu.row[k_menu_patch[i].id].session = !k_menu_patch[i].off_patch;
+        if (ascension_patch_set(k_menu_patch[i].patch, -1) == 1) s_menu.patch_ok |= 1u << i;
+    }
     /* the rows whose switch env.txt sets (ld_menu_settings_boot): a change there lasts until the game restarts */
     { const char* p = getenv("LD_MENU_PINNED");
       for (int i = 0; p && p[0] && i < MR_N; i++) {
@@ -2431,6 +2647,8 @@ static void ld_menu_init(void)
               const size_t l = strlen(pins);
               snprintf(pins + l, sizeof pins - l, "%s%s", l ? " " : "", s_menu.row[i].key);
           }
+      { int ok = 0; for (int i = 0; i < LD_MENU_PATCH_N; i++) ok += (int)((s_menu.patch_ok >> i) & 1u);
+        fprintf(stderr, "[menu] %d of %d effects and cheats can be switched while playing\n", ok, LD_MENU_PATCH_N); }
       fprintf(stderr, "[menu] quick menu: %s; %d categories; rows env.txt sets: %s\n",
               chord ? "L1+L2+L3+R1+R2+R3 held opens / closes it" : "L1+L2+L3+R1+R2+R3 off (LD_MENU_COMBO=0)", s_menu_ncat,
               pins[0] ? pins : "none");

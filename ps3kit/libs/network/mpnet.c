@@ -35,6 +35,17 @@
 
 static int s_on = -1;
 
+/* Fair play (2026-11-13): online, only visual/performance patches may be on. Every other patch (the Cheat: ones, the
+ * offline ones, anything added later) turns online mode off, and cannot be switched on in it. An allowlist, so a new
+ * patch is refused until someone decides it is fair. */
+int mpnet_patch_fair(const char* name)
+{
+    static const char* const fair[] = { "Unlock FPS", "Disable Depth of Field", "Disable Motion Blur", "Disable MLAA",
+                                        "Disable SPU MLAA - God of War: Ascension (01)" };
+    for (size_t i = 0; i < sizeof fair / sizeof fair[0]; i++) if (!strcmp(name, fair[i])) return 1;
+    return 0;
+}
+
 int mpnet_on(void)
 {
     if (s_on < 0) {
@@ -47,18 +58,11 @@ int mpnet_on(void)
             printf("[mpnet] OFF: PS3_PATCHES names the Offline Multiplayer patch; online mode needs the game's own gate\n");
             fflush(stdout);
         }
-        /* Fair play (2026-11-13): online, only visual/performance patches may be on. Every other patch (the
-         * Cheat: ones, the offline ones, anything added later) turns online mode off. An allowlist, so a new
-         * patch is refused until someone decides it is fair. */
         if (s_on && p && *p) {
-            static const char* fair[] = { "Unlock FPS", "Disable Depth of Field", "Disable Motion Blur", "Disable MLAA",
-                                          "Disable SPU MLAA - God of War: Ascension (01)" };
             char list[2048]; snprintf(list, sizeof list, "%s", p);
             for (char* it = strtok(list, "|"); it && s_on; it = strtok(NULL, "|")) {
                 while (*it == ' ') it++;
-                int ok = 0;
-                for (size_t i = 0; i < sizeof fair / sizeof fair[0]; i++) if (!strcmp(it, fair[i])) ok = 1;
-                if (!ok && *it) {
+                if (*it && !mpnet_patch_fair(it)) {
                     s_on = 0;
                     printf("[mpnet] OFF: the patch \"%s\" is not allowed online (only visual patches are)\n", it);
                     fflush(stdout);
