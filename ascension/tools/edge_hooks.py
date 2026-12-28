@@ -47,6 +47,7 @@ SM = "jobmod_3a88c1cb87a9_e11A08"   # SCREAM mp3, the decoder (v00.34)
 BF = "jobmod_bf8bf67dc387_e6978"   # (v00.35: its 0x4048, boxes against five-plane records)
 NZ = "jobmod_0be5cb89a80c_e41E8"   # General6's noise job (v00.52: its noise body 0x4AB0)
 PM = "spu_wws_pm_at_0077CA80"      # the job manager (v01.06: the loop between jobs and its interrupt)
+W229 = "jobmod_e9f3f00d551e_e12D8"   # the texture streaming's distances
 WV = "jobmod_e2b4f0813802_e77C8"   # moved vertices: the sea (v01.06: its waves, 0xA7D8)
 MARK = "/* EDGE_NATIVE */"
 LOOPMARK = "/* LOOPREGS */"
@@ -358,6 +359,14 @@ HOOKS = [
     # and their drivers, which stay lifted with their hooks and are called; made by tools/spu_region.py
     # (edge_gowa/edge_rgn.h; tests/run_edge_rgn.sh). Off: GOWA_EDGE_OFF=JOB ----
     J("JOB/44E0", "edge_gowa/edge_rgn.h", "edge_rgn_44e0", "000044E4", kind="entrada"),
+    # ---- the texture streaming's distances (module 229, a lane job), and the small fills of four modules
+    # (edge_gowa/w229_scan.h, ls_fill.h; tests/run_w229.sh) ----
+    J("T229/45E0", "edge_gowa/w229_scan.h", "w229_45e0", "000045E0", mod=W229, kind="entrada_vai", destinos=["0000469C"]),
+    J("T229/53CC", "edge_gowa/ls_fill.h", "ls_fill16", "000053CC", mod=W229, kind="entrada_segue"),
+    J("SA/1AB74", "edge_gowa/ls_fill.h", "ls_fill16", "0001AB74", mod=SA, kind="entrada_segue"),
+    J("SA/1D300", "edge_gowa/ls_fill.h", "ls_store128", "0001D300", mod=SA, kind="entrada_segue"),
+    J("SM/15AFC", "edge_gowa/ls_fill.h", "ls_fill16", "00015AFC", mod=SM, kind="entrada_segue"),
+    J("S3/4AF4", "edge_gowa/ls_fill.h", "ls_fill16", "00004AF4", mod="jobmod_94e481bc4862_e0A00", kind="entrada_segue"),
 ]
 
 
