@@ -27,8 +27,8 @@
  *
  * A pending SPU interrupt is taken in the lifted functions the region calls, or at the first transfer after it.
  *
- * Off: GOWA_EDGE_OFF=JOB, or live with the lab's "edge disable JOB". Test: tests/run_edge_rgn.sh (its REGEN=1 has the
- * command line that made edge_rgn_gen.h). */
+ * Off: GOWA_EDGE_OFF=JOB, or live with the lab's "edge disable JOB". Test: tests/run_edge_rgn.sh (its REGEN=1 makes
+ * edge_rgn_gen.h again, with the command line in tools/make_regions.py). */
 #ifndef GOWA_EDGE_RGN_H
 #define GOWA_EDGE_RGN_H
 #include "spu_region.h"
@@ -199,6 +199,7 @@ static __attribute__((noinline)) void edge_mesh_nt(spu_context* ctx, const uint8
 #define EDGE_MESH_HIT(c) (edge_mesh_hit(c) != 0)
 #define EDGE_MESH_IDX(c, r) edge_mesh_idx(c, spu_xw(r))
 #define EDGE_MESH_VTX(c, a, n) edge_mesh_vtx(c, a, n)
+#include "edge_twin.h"   /* EDGE_TWIN: one line in edge_rgn_gen.h, at 0x4A7C */
 #include "edge_rgn_gen.h"
 #undef jobmod_7868e9b847d1_e6D98_spu_func_0000CC98
 #undef jobmod_7868e9b847d1_e6D98_spu_func_0000F538

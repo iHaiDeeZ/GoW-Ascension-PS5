@@ -61,6 +61,7 @@ static int gcm_fr_report(u32 v, u32 dea)
     const u32 rea = g_gcm_report_fast == 1 ? gcm_report_plan(v) : 0u;
     if (!rea) { s_rep.walk++; return 0; }
     g_gcm_method_ea = dea;
+    gcm_twin_method(0x1800u, v);   /* EDGE_TWIN */
     rsx_live_draw_method(0x1800u, v);
     if (gcm_report_needs_vtx_join(v)) rsx_live_draw_vtx_join();
 #ifndef NDEBUG
@@ -89,6 +90,7 @@ static int gcm_fr_report(u32 v, u32 dea)
         if (wv) memcpy(p, img, 16);
         else { memcpy(p, img, 8); memcpy(p + 12, &img[3], 4); s_rep.kept++; }   /* the value word is not written at all */
     }
+    gcm_twin_report(1u, rea);   /* EDGE_TWIN */
     spurs_external_event();
     s_rep.fast++;
     return 1;

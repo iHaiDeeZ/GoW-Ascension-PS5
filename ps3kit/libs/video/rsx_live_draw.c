@@ -78,6 +78,7 @@ volatile int g_occl_apply;   /* OCCL (Windows only) */
 int  rsx_live_draw_occl_get(u32 off, u32 rea, u32* val) { (void)off; (void)rea; (void)val; return -1; }
 void rsx_live_draw_occl_read(u32 ea) { (void)ea; }
 void rsx_live_draw_occl_pass_end(void) {}
+void rsx_live_draw_twin_tag(u32 seq) { (void)seq; }   /* EDGE_TWIN */
 int rsx_live_draw_occl_poll(void) { return 0; }
 void rsx_live_draw_occl_freeze_dump(const char* why) { (void)why; }
 volatile int g_ld_split_want = -1;   /* LD_SPLIT (rsx_ld_split.h): the lab's switch; no recorder thread here */
@@ -24506,6 +24507,7 @@ typedef struct {
     u8 kind;                   /* first draw's write flags + 1 (1 colour, 2 depth write, 4 stencil write, 8 depth test) */
     LONG tok;                  /* OCCL=2 (pred 4): its slot's token at the deferred GET (generation, state 4) */
     u64 q_last;                /* the query index of its last part (OCCL=2: in a submitted list once < q_resolved) */
+    u32 twin;                  /* EDGE_TWIN: its report's number (rsx_twin.inc), 0 none */
 } ld_oc_seg_t;
 /* OCCL=1: the two report banks the RenderJobs queries go to (IO 0x23FD00 and +0x20000, 8,192 slots of 16 bytes
  * each: the title allocates 0x40000 bytes and counts from 0 in each frame's bank), as one index, or -1 for any other
@@ -24623,6 +24625,7 @@ static struct {
     u32 sl_wdwait[OC_NAS];
     /* answers by mesh (refs + vertex formats): the frame being collected (cur) and the last complete one (last):
      * instances, hidden ones, the largest visible count; streak = complete frames in a row with every instance hidden */
+    u32 tw_tag;                /* EDGE_TWIN: the next report's number */
     struct ld_oc_am { u32 key, cur_fr, last_fr, cur_max, last_max, get_fr; u16 cur_n, cur_hid, last_n, last_hid, streak, get_n; }* am;
     u32 cut_fr; u64 cut_pred0, cut_flip;
     u32 rpt_rpf;                /* the last window's ZPASS reports a frame (view class) */
@@ -25071,14 +25074,15 @@ static int ld_oc_predict(const ld_oc_seg_t* s, u32* count)
 }
 
 /* A resolved segment's value as the RSX would write it: 0 no sample passed, else PS3 pixels (>= 1, <= 0xFFFF);
- * 0xFFFF for a segment that is not complete (a draw dropped or cut by a flush). */
+ * 0xFFFF for a segment that is not complete (a draw dropped or cut by a flush): a true count stops at 0xFFFE, so that
+ * EDGE_TWIN can tell the two apart. */
 static u32 ld_oc_value(const ld_oc_seg_t* s)
 {
     if (s->dropped || s->cut) return 0xFFFFu;
     if (!s->samples) return 0u;
     const u64 div = (u64)g_ld_rs * (u64)g_ld_rs;   /* LD_RES_SCALE: samples per PS3 pixel */
     const u64 c = s->samples / (div ? div : 1u);
-    return c < 1u ? 1u : c > 0xFFFFu ? 0xFFFFu : (u32)c;
+    return c < 1u ? 1u : c > 0xFFFEu ? 0xFFFEu : (u32)c;
 }
 
 /* OCCL=1: a resolved segment. Its true count goes into the slot's value word if the slot still holds what this
@@ -25159,8 +25163,14 @@ static void ld_oc_retire(ld_oc_seg_t* s)
     else s_oc.a_ret_other++;
 }
 
+/* EDGE_TWIN (rsx_twin.inc, in cellGcmSys.c): what each report of a character's second copy counted. */
+extern void gcm_twin_count(u32 seq, int n);
+extern int gcm_twin_want(void);
+extern void gcm_twin_frame(void);
+
 static void ld_oc_classify(ld_oc_seg_t* s)
 {
+    if (s->twin) gcm_twin_count(s->twin, s->dropped || s->cut ? -1 : s->samples != 0);
     if (s->rea) ld_oc_retire(s);   /* OCCL=1 */
     if (s->dropped || s->cut) { s_oc.w_incomplete++; s_oc.t_incomplete++; return; }
     const int hidden = s->samples == 0;
@@ -26186,6 +26196,7 @@ static void ld_oc_method(u32 c, u32 arg)
     }
     if ((arg >> 24) != 1u) return;
     const u32 off = arg & 0xFFFFFFu;
+    if (s_oc.tw_tag) { if (s_oc.live) ld_oc_cur()->twin = s_oc.tw_tag; s_oc.tw_tag = 0; }   /* EDGE_TWIN */
     if (tr && (int)g_ld_frames == s_oc.trace_frame) {
         const int ri = s_oc.tr_reports++;   /* this report's index in the frame */
         if (ri >= s_oc.tr_r0 && ri < s_oc.tr_r0 + 6) {
@@ -26227,6 +26238,9 @@ static void ld_oc_method(u32 c, u32 arg)
     ld_oc_seg_close(1, off);
     ld_oc_seg_open(0);
 }
+
+/* EDGE_TWIN. Walker: the number of the ZPASS report whose word comes next (0: none). */
+void rsx_live_draw_twin_tag(u32 seq) { s_oc.tw_tag = seq; }
 
 /* WALK profile (ps3kit-walk, 2026-11-07): draw sequence + class per draw for host\walk\walk_samp.c.
  * class: 0 returned before the vertex fetch (empty, no-write, dropped), 3 occlusion query box,
@@ -33765,6 +33779,7 @@ presented:
       packets_at_last_frame = g_ld_stats.packets_seen; }
     w2_ww_frame();   /* W2_WWMEAS */
     g_ld_frames++;
+    if (gcm_twin_want()) gcm_twin_frame();   /* EDGE_TWIN: its log */
     ld_tsr_frame();   /* LD_TEX_READ_KB */
 #if defined(YZ_PERF_PROFILE)
     ld_profile_present(g_ld_frames);
