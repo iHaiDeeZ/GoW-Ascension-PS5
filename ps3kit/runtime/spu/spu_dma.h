@@ -297,7 +297,7 @@ static inline void spu_dma_copy(uint8_t* d, const uint8_t* s, uint32_t n)
  * unmapped), published together with g_spu_put_hook: NULL until GCM is up and
  * for every title whose SPUs do not write the command stream. */
 extern const uint16_t* volatile g_gcm_ea_io_tab;
-void spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int locked);
+int spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int locked);
 static inline int spu_dma_rsx_dst(uint32_t ea)
 {
     const uint16_t* t = g_gcm_ea_io_tab;
@@ -865,6 +865,7 @@ static inline int mfc_do_transfer_real(spu_context* spu, uint32_t lsa, uint64_t 
          * reserved between the scan and the end of the copy. That peer's
          * snapshot may be torn, so it gets its event and loses its reservation
          * rather than committing against a line it never saw whole. */
+        int hole = 0;                                  /* the PUT filled a hole of the RSX's stream */
         if (__builtin_expect(g_spu_merge_span != 0, 0) && spu_merge_in((uint32_t)ea, size) &&
             spu_merge_put(spu, lsa, (uint32_t)ea, size, ls_ptr, ea_ptr)) {
             /* SPU_PUT_MERGE: merged (and peers notified) by spu_merge_put */
@@ -894,7 +895,7 @@ static inline int mfc_do_transfer_real(spu_context* spu, uint32_t lsa, uint64_t 
             if (span_reserved) {
                 SPU_LL_HINT(a0, 7);
                 spu_lockline_lock_range((uint32_t)ea, size);   /* SPU_LL_STRIPE: every line of the span */
-                if (spu_dma_rsx_dst((uint32_t)ea)) spu_dma_copy_rsx(ea_ptr, ls_ptr, size, (uint32_t)ea, 1);
+                if (spu_dma_rsx_dst((uint32_t)ea)) hole = spu_dma_copy_rsx(ea_ptr, ls_ptr, size, (uint32_t)ea, 1);
                 else memcpy(ea_ptr, ls_ptr, size);
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
@@ -902,7 +903,7 @@ static inline int mfc_do_transfer_real(spu_context* spu, uint32_t lsa, uint64_t 
                 }
                 spu_lockline_unlock_range((uint32_t)ea, size);
             } else {
-                if (spu_dma_rsx_dst((uint32_t)ea)) spu_dma_copy_rsx(ea_ptr, ls_ptr, size, (uint32_t)ea, 0);
+                if (spu_dma_rsx_dst((uint32_t)ea)) hole = spu_dma_copy_rsx(ea_ptr, ls_ptr, size, (uint32_t)ea, 0);
                 else spu_dma_copy(ea_ptr, ls_ptr, size);
                 /* Nothing reserved in the span now: the loop below would find
                  * nothing to notify. */
@@ -927,7 +928,7 @@ static inline int mfc_do_transfer_real(spu_context* spu, uint32_t lsa, uint64_t 
          * buffer the RSX is actually bound to. The GCM layer installs this to
          * find the pushbuffer; NULL for every title that does not. */
         { extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
-          if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size); }
+          if (g_spu_put_hook) g_spu_put_hook((uint32_t)ea, size | (hole ? 0x80000000u : 0u)); }
         /* Bink sync-area watch (armed by the PPU barrier probe): log SPU PUTs
          * that touch the per-SPU lane counters. */
         { extern uint32_t g_barrier_sync_watch;
@@ -1025,6 +1026,7 @@ static inline int mfc_list_elem_bad(uint32_t word0, uint32_t eal)
     else if (s) { if (s & (s - 1u)) why |= 4; else if (eal & (s - 1u)) why |= 8; }
     return why;
 }
+#include "spu_lazy.h"
 static inline int mfc_run_list(spu_context* spu, uint32_t elem_lsa,
                                uint32_t num_left, uint32_t dest_lsa,
                                uint64_t ea_base, uint32_t base_cmd, uint32_t tag,
@@ -1071,7 +1073,8 @@ static inline int mfc_run_list(spu_context* spu, uint32_t elem_lsa,
              * 1/2/4/8-byte transfers. The EA supplies its byte offset within
              * the first quadword. Keep the rounded cursor for stall/resume. */
             uint32_t transfer_lsa = (dest_lsa & ~15u) | (eal & 15u);
-            int rc = mfc_do_transfer(spu, transfer_lsa, ea, xfer_size, base_cmd);
+            int rc = __builtin_expect(g_spu_lazy != 0, 0) && spu_lazy_take(spu, el, transfer_lsa, eal, xfer_size, base_cmd) ? 0   /* SPU_LAZY */
+                   : mfc_do_transfer(spu, transfer_lsa, ea, xfer_size, base_cmd);
             if (rc != 0) return rc;
             dest_lsa = (dest_lsa & ~15u) + ((xfer_size + 15u) & ~15u);
         }

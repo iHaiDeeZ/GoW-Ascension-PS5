@@ -1,6 +1,6 @@
 # The whole game's shaders in one pack (v01.02)
 
-`shaders/all.pack` (167 MiB, 19,920 shaders) goes into the title as `/app0/shaders/d3dcompile.pack`. Before v01.02 the pack held
+`shaders/all.pack` (167 MiB, 19,921 shaders) goes into the title as `/app0/shaders/d3dcompile.pack`. Before v01.02 the pack held
 2,471 shaders: those somebody had met while playing. A shader outside the pack is compiled on the console the first time it is seen
 (~25 ms by vkd3d, ~17 ms of file work), and the frame waits for it: the short stops in new places.
 

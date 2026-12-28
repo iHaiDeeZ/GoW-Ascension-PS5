@@ -116,14 +116,14 @@ int main(int argc, char** argv)
     CHECK(ID3D12Device_CreateComputePipelineState(dev, &pd, &IID_ID3D12PipelineState, (void**)&pso));
 
     /* the data: segments of converted vertexes in the ring, then the table and the records */
-    typedef struct { uint32_t off, nv, stride, slots, rec, nslot, bin, nt; int s[16]; } seg_t;
+    typedef struct { uint32_t off, src, mv, only, nv, stride, slots, rec, nslot, bin, nt; int s[16]; } seg_t; /* mv: its positions are there; only: no lights */   /* src: where its vertexes are read (v01.09: not off for every third segment of the third shader) */
     seg_t* segs = (seg_t*)calloc(nseg, sizeof(seg_t));
     egl_rec* recs = (egl_rec*)calloc(nseg, sizeof(egl_rec));
     egl_nt* nts = (egl_nt*)calloc(nseg, sizeof(egl_nt));
     const uint32_t ring_bytes = 64u << 20, tab_bytes = 4u << 20;
     uint8_t* ring = (uint8_t*)calloc(1, ring_bytes);
     uint8_t* tab = (uint8_t*)calloc(1, tab_bytes);
-    uint32_t at = 256, rec_at = 32u * nseg;
+    uint32_t at = 256, far_at = 40u << 20, rec_at = 32u * nseg;
     for (uint32_t i = 0; i < nseg; i++) {
         seg_t* s = &segs[i];
         /* the converted layout: a0 and a7 always, then any of 3 4 5 8 14 15 (attribute order = slot order) */
@@ -140,6 +140,9 @@ int main(int argc, char** argv)
         s->nv = 1u + rnd() % 700u;
         s->off = at;
         at += s->nv * s->stride + 16u * (rnd() % 4u);
+        s->src = s->off;
+        if (ntm && i % 3u == 1u) { s->src = far_at; far_at += s->nv * s->stride + 16u * (rnd() % 4u); }
+        if (ntm && i % 5u < 2u) { s->mv = far_at; far_at += 16u * s->nv; s->only = i % 5u == 1u; }
         s->slots = (uint32_t)s->s[0] | (uint32_t)s->s[7] << 4 | (s->s[8] < 0 ? 15u : (uint32_t)s->s[8]) << 8 |
                    (s->s[14] < 0 ? 15u : (uint32_t)s->s[14]) << 12 | (s->s[15] < 0 ? 15u : (uint32_t)s->s[15]) << 16;
         if (bin) s->slots |= (s->s[4] < 0 ? 15u : (uint32_t)s->s[4]) << 20;
@@ -193,15 +196,16 @@ int main(int argc, char** argv)
             rec_at += EGL_NT_BYTES;
         }
         rec_at += (rb + 15u) & ~15u;
-        const uint32_t e[8] = { s->off, s->nv, s->stride, s->slots, s->rec, 0, 0, 0 };
+        const uint32_t e[8] = { s->off, s->nv, s->stride, s->only ? (uint32_t)s->s[0] | 0x0FFFFFF0u : s->slots, s->only ? 0xFFFFFFFFu : s->rec, s->src - s->off, s->mv, 0 };
         memcpy(tab + 32u * i, e, 32);
         /* the vertexes: every slot random words; a0 a position, a7 a binormal (w 1) */
         for (uint32_t v = 0; v < s->nv; v++) {
-            uint8_t* vx = ring + s->off + v * s->stride;
+            uint8_t* vx = ring + s->src + v * s->stride;
             for (uint32_t w = 0; w < s->stride / 4u; w++) { const uint32_t x = rnd(); memcpy(vx + 4u * w, &x, 4); }
             float p[4] = { cx + frange(-sz, sz), cy + frange(-sz, sz), cz + frange(-sz, sz), 1.0f }, b[4];
             unit(b); b[3] = 1.0f;
             memcpy(vx + 16u * (uint32_t)s->s[0], p, 16);
+            if (s->mv) { const float o[4] = { 1e6f, -3.0f, 2.0f, 1.0f }; memcpy(ring + s->mv + 16u * v, p, 16); memcpy(vx + 16u * (uint32_t)s->s[0], o, 16); }
             memcpy(vx + 16u * (uint32_t)s->s[7], b, 16);
             if (s->bin) {   /* b is the tangent; the normal as the renderer reads the output piece's I16N, w the handedness */
                 float nn[3], nw[4];
@@ -215,7 +219,7 @@ int main(int argc, char** argv)
             }
         }
     }
-    if (at > ring_bytes || rec_at > tab_bytes) { printf("test data too big\n"); return 2; }
+    if (at > (40u << 20) || far_at > ring_bytes || rec_at > tab_bytes) { printf("test data too big\n"); return 2; }
     ID3D12Resource* up_ring = buffer(dev, D3D12_HEAP_TYPE_UPLOAD, ring_bytes, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     ID3D12Resource* up_tab = buffer(dev, D3D12_HEAP_TYPE_UPLOAD, tab_bytes, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     ID3D12Resource* lit = buffer(dev, D3D12_HEAP_TYPE_DEFAULT, ring_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
@@ -265,16 +269,19 @@ int main(int argc, char** argv)
     for (uint32_t i = 0; i < nseg; i++) {
         const seg_t* s = &segs[i];
         for (uint32_t v = 0; v < s->nv; v++) {
-            const uint8_t* src = ring + s->off + v * s->stride;
+            const uint8_t* src = ring + s->src + v * s->stride;
             const uint8_t* got = out + s->off + v * s->stride;
             verts++;
+            if (s->mv && memcmp(ring + s->mv + 16u * v, got + 16 * s->s[0], 16)) copy_bad++;
+            if (s->only) { for (int a = 1; a < 16; a++) if (s->s[a] >= 0 && memcmp(src + 16 * s->s[a], got + 16 * s->s[a], 16)) copy_bad++; continue; }
             for (int a = 0; a < 16; a++) {
+                if (a == 0 && s->mv) continue;
                 if (s->s[a] < 0 || a == 7 || a == 8 || a == 14 || a == 15) continue;
                 if (s->nt && (a == 4 || a == 5)) continue;   /* (edge-gpu3: written) */
                 if (memcmp(src + 16 * s->s[a], got + 16 * s->s[a], 16)) copy_bad++;
             }
             float V[3], S[3], o27[3], o28[3], o29[3], o30[3];
-            memcpy(V, src + 16 * s->s[0], 12);
+            memcpy(V, s->mv ? ring + s->mv + 16u * v : src + 16 * s->s[0], 12);
             memcpy(S, src + 16 * s->s[7], 12);
             if (s->nt) {   /* (edge-gpu3) the transform, S, slots 4 and 5 */
                 float nw[4], T[3], o4[4], o5[3], g4[4], g5[4];

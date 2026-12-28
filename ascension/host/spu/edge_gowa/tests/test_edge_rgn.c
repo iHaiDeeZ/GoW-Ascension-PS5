@@ -339,6 +339,7 @@ static int idx_test(uint32_t seed, long rounds)
     }
     printf("index streams: %ld the same, %ld different, %ld left to the lifted code; the jobs' own: lifted %.2f us, native %.2f us\n", same, diff, dec, ta / 1e3, tb / 1e3); return diff != 0;
 }
+#include "test_mesh.h"
 int main(int argc, char** argv)
 {
     if (argc < 4) return 2;
@@ -353,6 +354,8 @@ int main(int argc, char** argv)
     if (getenv("PLAIN")) { char o[4096]; edge_native_lab("disable all", o, sizeof o); }   /* without the natives in the lifted code */
     const char* mode = argv[3]; int fails = 0;
     if (!strcmp(mode, "copy")) fails = copy_test(argc > 4 ? atol(argv[4]) : 100000);
+    else if (!strcmp(mode, "move")) { s_mvtest = 1; fails = mesh_test(argc > 4 ? (uint32_t)atoi(argv[4]) : 1, argc > 5 ? atol(argv[5]) : 3000); }
+    else if (!strcmp(mode, "mesh")) fails = mesh_test(argc > 4 ? (uint32_t)atoi(argv[4]) : 1, argc > 5 ? atol(argv[5]) : 3000);
     else if (!strcmp(mode, "idx")) fails = idx_test(argc > 4 ? (uint32_t)atoi(argv[4]) : 1, argc > 5 ? atol(argv[5]) : 20000);
     else if (!strcmp(mode, "states")) {
         int res[4] = { 0 };

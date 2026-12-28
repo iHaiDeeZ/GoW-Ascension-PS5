@@ -48,6 +48,8 @@ out to be too slow for this game; the PS5 is not.
   noise, the sea's waves, audio jobs and the job manager that starts them all were rewritten or generated as
   native code. Each one is checked against the translated original by the tests beside it
   (`ascension/host/spu/edge_gowa/tests`).
+- **Work that would give the same result again is not done again.** The PS3 prepared every rigid mesh anew in every
+  frame. Here a mesh is prepared once and stays in the GPU's memory, also when it moves.
 - **The game's vertex programs that stream in during play are translated too**, 70 of them, so fights no
   longer fall back to the SPU interpreter.
 - **A quick menu over the game** for resolution, upscaling, frame-rate limit, picture and logs.
@@ -58,36 +60,38 @@ out to be too slow for this game; the PS5 is not.
 
 ## How fast it runs
 
-Measured on a base PS5 (firmware 13.60) with version 01.08, at 2560 x 1440, limited to 60 fps, with the
+Measured on a base PS5 (firmware 13.60) with version 01.09, at 2560 x 1440, limited to 60 fps, with the
 profile-guided build and the whole game's shader pack. Each line is one scene, played for about 40 seconds with
 random input, from the moment the area appears. "Lowest" is the slowest 5 seconds. "Longest stop" is the longest
 time one single picture stood still.
 
-| Scene | Average | Lowest | Longest stop | Version 01.07 (average / lowest / stop) |
+| Scene | Average | Lowest | Longest stop | Version 01.08 (average / lowest / stop) |
 |---|---|---|---|---|
-| Chapter 7 | 59.6 fps | 56.3 fps | under 40 ms | 58.8 / 52.8 / 45 ms |
-| Chapter 10 | 59.8 fps | 58.9 fps | 73 ms | 59.8 / 57.8 / 76 ms |
-| Chapter 12 | 59.7 fps | 58.5 fps | 61 ms | 59.8 / 58.1 / 64 ms |
-| Chapter 17 | 59.9 fps | 59.9 fps | 103 ms | 59.9 / 59.9 / 96 ms |
-| Chapter 18 | 59.9 fps | 59.7 fps | 132 ms | 59.4 / 56.3 / 152 ms |
-| Chapter 20 | 59.9 fps | 59.9 fps | 216 ms | 59.6 / 55.3 / 155 ms |
-| Chapter 21 | 59.9 fps | 59.7 fps | 51 ms | 59.5 / 57.8 / 60 ms |
-| **Chapter 22** | 58.6 fps | **47.2 fps** | under 40 ms | 56.4 / 41.1 / 58 ms |
-| Chapter 27 | 59.9 fps | 59.9 fps | 107 ms | 59.9 / 59.6 / 104 ms |
-| Chapter 28 | 59.9 fps | 59.7 fps | 66 ms | 59.8 / 58.5 / 51 ms |
-| Chapter 30 | 59.9 fps | 59.6 fps | 62 ms | 59.6 / 55.6 / 61 ms |
-| Megaera fight | 59.7 fps | 57.5 fps | 66 ms | 59.5 / 54.2 / 61 ms |
-| Giant fight | 59.9 fps | 59.5 fps | 83 ms | 59.9 / 59.6 / 58 ms |
-| Arena | 59.9 fps | 59.9 fps | 65 ms | 59.9 / 59.9 / 72 ms |
+| Chapter 7 | 59.9 fps | 59.9 fps | under 40 ms | 59.6 / 56.3 / under 40 ms |
+| Chapter 10 | 59.9 fps | 59.1 fps | 72 ms | 59.8 / 58.9 / 73 ms |
+| Chapter 12 | 60.0 fps | 59.9 fps | 60 ms | 59.7 / 58.5 / 61 ms |
+| Chapter 17 | 59.9 fps | 59.9 fps | 96 ms | 59.9 / 59.9 / 103 ms |
+| Chapter 18 | 59.9 fps | 59.9 fps | 142 ms | 59.9 / 59.7 / 132 ms |
+| Chapter 20 | 59.9 fps | 59.9 fps | 209 ms | 59.9 / 59.9 / 216 ms |
+| Chapter 21 | 59.9 fps | 59.9 fps | 55 ms | 59.9 / 59.7 / 51 ms |
+| **Chapter 22** | 59.9 fps | **59.9 fps** | 47 ms | 58.6 / 47.2 / under 40 ms |
+| Chapter 27 | 59.9 fps | 59.9 fps | 101 ms | 59.9 / 59.9 / 107 ms |
+| Chapter 28 | 59.9 fps | 59.9 fps | 66 ms | 59.9 / 59.7 / 66 ms |
+| Chapter 30 | 59.9 fps | 59.5 fps | 59 ms | 59.9 / 59.6 / 62 ms |
+| Megaera fight | 59.9 fps | 59.0 fps | 120 ms | 59.7 / 57.5 / 66 ms |
+| Giant fight | 59.9 fps | 59.9 fps | 51 ms | 59.9 / 59.5 / 83 ms |
+| Arena | 59.9 fps | 59.9 fps | 68 ms | 59.9 / 59.9 / 65 ms |
 
 These are the slow ones: the other 19 chapter starts averaged 59.7 fps or more with version 01.07, and none of them had
-5 seconds under 59 fps (they were not all played again with 01.08). The opening of chapter 22 is the heaviest view found
-so far (about 4,170 draws a frame) and falls to 47 fps for some seconds. One run a scene, and the random input is not the
-same twice, so differences of a few tenths mean nothing. It is not a steady 60 everywhere, and a large view that appears
-for the first time still stops the picture once, for about 50 to 150 milliseconds. The first visits after a new build
-take longer, until the graphics driver has its pipelines on disk: chapter 20's stop of 216 ms was 99 ms at the fourth
-start. A build without the profile or without the shader pack is slower and stops more often. (Chapters 7 and 22 were
-played for 10 seconds with version 01.07, for 40 now.)
+5 seconds under 59 fps (they were not played again since). The opening of chapter 22 is the heaviest view found so far
+(about 4,300 draws a frame); it holds 60 now, but with almost nothing to spare: without the limit it runs at 60.5 fps.
+In 46 minutes of the Megaera fight in one session, fought again and again, 514 of 525 stretches of 5 seconds had 58 fps
+or more; the lowest had 56, right after the fight is loaded again.
+
+One run a scene, and the random input is not the same twice, so differences of a few tenths mean nothing. A large view
+that appears for the first time still stops the picture once, for about 50 to 200 milliseconds. The first visits after a
+new build take longer, until the graphics driver has its pipelines on disk. A build without the profile or without the
+shader pack is slower and stops more often.
 
 ## Getting started
 
@@ -125,7 +129,7 @@ played for 10 seconds with version 01.07, for 40 now.)
 3. Build the title folder, `out/ps5/PPSA98200`:
 
    ```bash
-   GOWA_VERSION=01.08 bash scripts/ps5/build-gowa-ps5.sh
+   GOWA_VERSION=01.09 bash scripts/ps5/build-gowa-ps5.sh
    ```
 
 4. Copy your disc's `PS3_GAME` folder to `game/PS3_GAME`, put the European `EBOOT.ELF`

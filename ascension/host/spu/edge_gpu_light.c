@@ -84,11 +84,13 @@
 #include "edge_gowa/gpu_bin.h"
 #include "edge_gowa/gpu_nt.h"
 #include "edge_gowa/gpu_light_ref.h"
+#include "edge_gowa/edge_mesh.h"
 
 /* the renderer's side (ps3kit/libs/video/rsx_edge_light.h; stubs in its build without D3D12) */
 extern volatile int g_ld_eg_want;
 extern volatile int g_ld_eg_ready;
 extern int (*volatile g_ld_eg_lookup)(const unsigned char* v0, void* out, unsigned cap);
+extern int (*volatile g_ld_eg_lookup_at)(uint32_t rec16, uint32_t gen, void* out, unsigned cap);   /* v01.09 */
 extern volatile int g_ld_eg_diag;   /* the diagnostic's refused-draw lines left (the renderer counts them down) */
 extern volatile int g_ld_eg_bin_want;   /* v00.36: GOWA_EDGE_GPU_BIN asked (the renderer makes its second shader) */
 extern volatile int g_ld_eg_bin_ready;  /* ...and it is there */
@@ -470,6 +472,7 @@ static int egl_ring_ready(void)
     return 1;
 }
 static int edge_gpu_light_lookup(const unsigned char* v0, void* out, unsigned cap);
+static int edge_gpu_light_lookup_at(uint32_t rec16, uint32_t gen, void* out, unsigned cap);
 static void egl_set_mode(int m)
 {
     if (m < 0 || m > 2) m = 0;
@@ -477,7 +480,7 @@ static void egl_set_mode(int m)
         printf("[egpu] GOWA_EDGE_GPU=%d: no memory for the record ring (%u MB): off\n", m, EGL_RING_BYTES >> 20);
         m = 0;
     }
-    if (m) g_ld_eg_lookup = edge_gpu_light_lookup;
+    if (m) { g_ld_eg_lookup = edge_gpu_light_lookup; g_ld_eg_lookup_at = edge_gpu_light_lookup_at; }
     __atomic_store_n(&s_mode, m, __ATOMIC_RELEASE);
 }
 static int egl_init(void)
@@ -753,6 +756,7 @@ static int egl_skip(spu_context* ctx)
         EGB_COUNT(EGB_TAKEN);
         if (nts) {   /* edge-gpu3: done with (the tangent in id 27 and both arrays as the output piece packs them are
                       * untransformed: the third shader transforms them) */
+            edge_mesh_lit(ctx, &nts->nt);   /* v01.09 */
             nts->norm = 0;
             __atomic_store_n(&nts->live, 0, __ATOMIC_RELAXED);
             EGT_COUNT(EGT_TAKEN);
@@ -1052,6 +1056,7 @@ static void egl_report_check(void)
 int edge_gpu_light_73e0(spu_context* ctx)
 {
     const int mode = egl_mode();
+    edge_mesh_lit(ctx, NULL);   /* v01.09: a mesh to be kept is one the pass takes with its transform (egl_skip says so below), or one that never comes here */
     if (__builtin_expect(__atomic_load_n(&s_trim_on, __ATOMIC_RELAXED), 0)) {   /* edge-gpu3: a note lives one job */
         egk_slot* ks = egk_find(ctx, 0);
         if (ks) __atomic_store_n(&ks->live, 0, __ATOMIC_RELAXED);
@@ -1229,6 +1234,62 @@ int edge_gpu_nt_51d0(spu_context* ctx)
         EGT_COUNT(EGT_ODD);
     }
     return 0;
+}
+
+/* ---- v01.09, GOWA_EDGE_MESH (edge_mesh.c): the record of a job whose mesh is kept ----
+ * What the kept vertexes need: they are a job's that this pass took with the transform (EGL_FLAG_BIN and _NT). */
+int edge_gpu_light_nt_ready(void)
+{
+    return egl_mode() == 2 && s_ring && __atomic_load_n(&s_bin_on, __ATOMIC_RELAXED) && __atomic_load_n(&s_nt_on, __ATOMIC_RELAXED) && __atomic_load_n(&g_ld_eg_ready, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&g_ld_eg_bin_ready, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_ld_eg_nt_ready, __ATOMIC_ACQUIRE);
+}
+/* The record egl_skip would have written for it; a light set it would have refused (never seen): no lights. On the SPU thread (egl_fill_rec). 0: no room */
+int edge_gpu_light_rec(spu_context* ctx, uint32_t set, uint32_t flags, float inten, const void* nt, const uint8_t* pos0, uint32_t n, uint32_t* rec16, uint32_t* gen)
+{
+    const uint8_t* const ls = ctx->ls;
+    egl_job j;
+    memset(&j, 0, sizeof j);
+    j.flags = flags; j.set = set;
+    for (int k = 0; k < 4; k++) j.inten[k] = inten;
+    if (egb_set_ok(ls, set)) {
+        j.o0 = egl_lsw(ls, set); j.o1 = egl_lsw(ls, set + 4); j.o2 = egl_lsw(ls, set + 8);
+        j.n0 = egl_lsw(ls, set + 0x10); j.n1 = egl_lsw(ls, set + 0x14); j.n2 = egl_lsw(ls, set + 0x18);
+    } else EGL_COUNT(EGN_LIGHTS);
+    const uint32_t lb = EGL_REC_BYTES(j.n0 + j.n1 + j.n2), bytes = lb + EGL_NT_BYTES, need = (EGL_HDR + bytes + 63u) & ~63u;
+    for (int tries = 0; tries < 4; tries++) {
+        const uint64_t at = __atomic_fetch_add(&s_ring_head, need, __ATOMIC_RELAXED);
+        const uint32_t off = (uint32_t)(at & (EGL_RING_BYTES - 1u)), g = (uint32_t)(at >> 6) & 0xFFFFFFu;
+        if (off + need > EGL_RING_BYTES) continue;
+        egl_hdr* const h = (egl_hdr*)(s_ring + off); egl_rec* const r = (egl_rec*)(s_ring + off + EGL_HDR);
+        __atomic_store_n(&h->gen, 0u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        egl_fill_rec(ls, &j, r, 1);
+        r->flags |= EGL_FLAG_NT;
+        memcpy(s_ring + off + EGL_HDR + lb, nt, EGL_NT_BYTES);
+        memcpy(h->pos0, pos0, 12);
+        h->bytes = bytes;
+        h->nverts = (n + 7u) & ~7u;
+        __atomic_store_n(&h->gen, 0x80000000u | g, __ATOMIC_RELEASE);
+        EGL_COUNT(EGN_TAKEN);
+        *rec16 = off >> 4; *gen = 0x80000000u | g;
+        return 1;
+    }
+    EGL_COUNT(EGN_RING);
+    return 0;
+}
+/* The renderer's lookup for such a draw: its instance (ps3emu/ld_mesh.h) says which record, not a mark in the vertexes. */
+static int edge_gpu_light_lookup_at(uint32_t rec16, uint32_t gen, void* out, unsigned cap)
+{
+    const uint32_t off = rec16 << 4;
+    if (!s_ring || rec16 >= (EGL_RING_BYTES >> 4) || off + EGL_HDR > EGL_RING_BYTES) return 0;
+    EGL_COUNT_LD(EGN_LOOKUP);
+    const egl_hdr* const h = (const egl_hdr*)(s_ring + off);
+    const uint32_t bytes = h->bytes;
+    if (__atomic_load_n(&h->gen, __ATOMIC_ACQUIRE) != gen || bytes < 16u || bytes > cap || off + EGL_HDR + bytes > EGL_RING_BYTES) { EGL_COUNT_LD(EGN_LOOKUP_BAD); return 0; }
+    memcpy(out, s_ring + off + EGL_HDR, bytes);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&h->gen, __ATOMIC_RELAXED) != gen) { EGL_COUNT_LD(EGN_LOOKUP_BAD); return 0; }
+    return (int)bytes;
 }
 
 /* ---- the lab's "egpu" ----

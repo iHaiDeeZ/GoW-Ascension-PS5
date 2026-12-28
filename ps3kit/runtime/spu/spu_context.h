@@ -169,6 +169,7 @@ typedef struct spu_channel {
  * SPU execution context
  * -----------------------------------------------------------------------*/
 struct spu_hot_tls;   /* below: the SPU path's per-thread hot state */
+typedef struct { uint32_t lsa, ea, size, seq; } spu_lazy_note;   /* spu_lazy.h */
 typedef struct spu_context {
     /* 128 general-purpose 128-bit registers */
     SPU_ALIGN16 u128 gpr[128];
@@ -458,6 +459,8 @@ typedef struct spu_context {
     void*         tls_armed_obj;
     uint32_t      tls_tid;
     uint32_t      tls_reported;
+    /* v01.09 (SPU_LAZY, spu_lazy.h): streams left out of the job manager's two buffer sets, two of each. size 0: none. */
+    spu_lazy_note lazy[4];
 } spu_context;
 
 /* Reserved LS addresses (inside the kernel area, below the 0xA00 policy-module

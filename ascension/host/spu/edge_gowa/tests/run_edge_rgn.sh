@@ -3,6 +3,7 @@
 # recorded states, through the real SPU runtime.
 #   CAP=<folder of cap_*.bin> ELF=<the game's decrypted EBOOT.ELF> bash run_edge_rgn.sh <args of the test>
 #   GPU=1: with edge_gpu_light.c itself and its hooks as GOWA_EDGE_GPU=2, _BIN=1, _NT=1 have them (gpu_shim.c), else stubs.
+#     mesh [seed] [rounds]: GOWA_EDGE_MESH's kept meshes against the job without (test_mesh.h); move: the same with another matrix in every frame (GOWA_EDGE_MOVE)
 #     states | time | turn [entry] [rounds] | fuzz [seed] [rounds] [entry] | irq [seed] [rounds] | copy [rounds] | idx [seed] [rounds]
 # The module's spu_recomp.c must have its hooks (tools/edge_hooks.py apply). REGEN=1 first makes ../edge_rgn_gen.h again
 # (from cap_128.bin, any state with the module in it) and compares.
@@ -31,12 +32,13 @@ build pmn.o "$ASC/host/spu/pm_native.c" "$G/pm_native.h" -O2 "${SPU[@]}" -DSPU_X
 wait
 if [ ! -f "$OUT/pic.a" ]; then for d in "$ASC"/src/spu/pic_*/; do n=$(basename "$d"); build "$n.o" "$d/spu_recomp.c" "" -O2 "${SPU[@]}" -DSPU_XFLOAT_RESULT_CHECK; done; build pic_register.o "$ASC/src/spu/pic_register.c" "" -O1; ar rcs "$OUT/pic.a" "$OUT"/pic_*.o; fi
 for f in spu_channels spu_drain spu_coherency spu_interp spu_dispatch_mt; do
-  build rt_$f.o "$KIT/runtime/spu/$f.c" "$KIT/runtime/spu/spu_dma.h $KIT/runtime/spu/spu_context.h" -O2 -DSPU_ASSUME_SPU_FP -DSPU_HELPERS2 -DSPU_LS_NO_HOOKS -DSPU_USE_DISPATCH_MT
+  build rt_$f.o "$KIT/runtime/spu/$f.c" "$KIT/runtime/spu/spu_dma.h $KIT/runtime/spu/spu_context.h $KIT/runtime/spu/spu_lazy.h" -O2 -DSPU_ASSUME_SPU_FP -DSPU_HELPERS2 -DSPU_LS_NO_HOOKS -DSPU_USE_DISPATCH_MT
 done
+build edge_mesh.o "$ASC/host/spu/edge_mesh.c" "$KIT/runtime/spu/spu_lazy.h $G/gpu_light_ref.h $G/edge_mesh.h $KIT/include/ps3emu/ld_mesh.h" -O2 -DEM_TEST -Dedge_mesh_begin=real_mesh_begin
 build edge_native.o "$ASC/host/spu/edge_native.c" "" -O1 "${SPU[@]}" -DSPU_XFLOAT_RESULT_CHECK
 build win32_compat.o "$KIT/runtime/platform/win32_compat.c" "" -O1
 T=test_edge_rgn; X=(); D=()
 if [ -n "${GPU:-}" ]; then T=test_edge_rgn_gpu; X=("$OUT/gpu_shim.o"); D=(-DEDGE_GPU); build gpu_shim.o "$HERE/gpu_shim.c" "$ASC/host/spu/edge_gpu_light.c" -O2 "${SPU[@]}" -DSPU_XFLOAT_RESULT_CHECK; fi
-build $T.o "$HERE/test_edge_rgn.c" "$HERE/edge_rt_host.h $G/edge_rgn.h $G/edge_rgn_gen.h $G/edge_idx.h" -O2 "${SPU[@]}" -DSPU_XFLOAT_APPROX "${D[@]}"
-"$CC" "$OUT"/{mod218,pm,pmn,edge_native,win32_compat,$T}.o "${X[@]}" "$OUT"/rt_*.o "$OUT/pic.a" -Wl,--wrap=spu_wrch,--wrap=spu_rdch,--wrap=spu_indirect_branch,--wrap=spu_interp_run_until -o "$OUT/$T" -lpthread -lm
+build $T.o "$HERE/test_edge_rgn.c" "$HERE/edge_rt_host.h $HERE/test_mesh.h $G/edge_mesh.h $G/edge_rgn.h $G/edge_rgn_gen.h $G/edge_idx.h" -O2 "${SPU[@]}" -DSPU_XFLOAT_APPROX "${D[@]}"
+"$CC" "$OUT"/{mod218,pm,pmn,edge_mesh,edge_native,win32_compat,$T}.o "${X[@]}" "$OUT"/rt_*.o "$OUT/pic.a" -Wl,--wrap=spu_wrch,--wrap=spu_rdch,--wrap=spu_indirect_branch,--wrap=spu_interp_run_until -o "$OUT/$T" -lpthread -lm
 timeout "${LIMIT:-60}" "$OUT/$T" "$ELF" "$CAP" "$@"

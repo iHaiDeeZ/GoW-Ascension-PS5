@@ -41,8 +41,9 @@
  */
 
 /* ---- one table lookup per method ---- */
+volatile int g_ld_ahead = -1;   /* LD_MESH_AHEAD (fr_ahead) */
 enum { FRC_CALL = 0,   /* rsx_live_draw_method_run, if the walk would call it (fr_run_ok) */
-       FRC_NOP, FRC_CONST, FRC_PROG, FRC_OCCLR, FRC_REPORT, FRC_WALK };
+       FRC_NOP, FRC_CONST, FRC_PROG, FRC_OCCLR, FRC_REPORT, FRC_MESH, FRC_WALK };
 typedef struct {
     u8 run;                    /* registers in a row that are only stored, from this one on (at most 255) */
     u8 cls;                    /* where run does not cover the packet: FRC_* */
@@ -83,6 +84,7 @@ __attribute__((noinline)) static void fr_build(void)
         else if (m == 0x0100u) c = FRC_NOP;
         else if (m == 0x1EFCu) c = FRC_CONST;
         else if (m == 0x0B80u) c = FRC_PROG;
+        else if (kind[i] == 0 && m == 0x1714u) c = FRC_MESH;   /* the number of a kept mesh's instance (fr_ahead): only stored, in the switch */
         else if (kind[i] == 0 && m != 0x17CCu) {   /* 0x17CC: ld_oc_method's */
             const u8 n = s_frt.m[i + 1].run;
             s_frt.m[i] = (fr_entry){ n < 255 ? (u8)(n + 1) : 255, FRC_CALL, note[i], 0 };
@@ -90,6 +92,7 @@ __attribute__((noinline)) static void fr_build(void)
         }
         s_frt.m[i] = (fr_entry){ 0, c, note[i], 0 };
     }
+    if (g_ld_ahead < 0) { const char* e = getenv("LD_MESH_AHEAD"); g_ld_ahead = !(e && *e == '0'); }
     s_frt.rev = rev;
 }
 
@@ -241,7 +244,7 @@ static __attribute__((noinline)) u32 fr_merge(const rsx_dispatch* r, const u8* b
             s_frm.merged++;
             return next;
         }
-        if ((ni ? 1u : count) > s_frt.m[mi].run || (mi < (0x1C00u >> 2) && mi + count > (0x1A00u >> 2))) { s_frm.form++; return 0; }   /* not only stored; the texture offsets' notes */
+        if (((ni ? 1u : count) > s_frt.m[mi].run && !(mi == 0x1714u >> 2 && count == 1u)) || (mi < (0x1C00u >> 2) && mi + count > (0x1A00u >> 2))) { s_frm.form++; return 0; }   /* not only stored; the texture offsets' notes */
         for (u32 i = 0; i < count; i++) if (r->regs[mi + (ni ? 0u : i)] != fr_be32(p + i * 4u)) { s_frm.differ++; return 0; }
         o = next;
     }
@@ -264,12 +267,34 @@ static void fr_merge_report(void)   /* W2_MERGE_STATS=1: a line every 5 s */
 /* the walk's line as the walk has it while it handles the packet at off: before every call */
 #define FR_CALL(ea) do { FR_SYNC(); at->getoff = io0 + off; at->method_ea = (ea); at->tr_i = ti + 1u; \
                          if (below) last = io0 + off + 4u; at->last_ring = last; } while (0)
+/* v01.09: a draw of a kept mesh needs its instance and its block's header, two lines that a job on another core has just written, and waited for
+ * both (3 % of this thread in chapter 22's opening). The packet that names the instance comes well before the draw: the header is fetched there,
+ * and the next draw's instance, found a little further on in the stream. LD_MESH_AHEAD=0 (the lab's "sw ahead 0|1"): off, with fr_walk's own
+ * fetch of the stream's lines. */
+static inline __attribute__((always_inline, target("avx2"))) void fr_ahead(const u8* p, const u8* vm)
+{
+    if (g_ld_ahead <= 0 || !g_ld_mesh_up) return;
+    const u32 tag = fr_be32(p);
+    if ((tag & 0xF0000000u) != LD_MESH_TAG) return;
+    const ld_mesh_inst* const t = &g_ld_mesh_inst[(tag & 0x0FFFFFFFu) % LD_MESH_INSTS];
+    const u32 at = t->off;
+    if (at < LD_MESH_BYTES) { _mm_prefetch((const char*)(vm + LD_MESH_EA + at), _MM_HINT_T0); _mm_prefetch((const char*)(vm + LD_MESH_EA + at + 64u), _MM_HINT_T0); }
+    if (((uintptr_t)p & 0xFFFFFu) > 0x100000u - 1088u) return;                 /* (not over the page's end) */
+    const __m256i want = _mm256_set1_epi32((int)0x14170400);                   /* 0x00041714: one word for 0x1714 */
+    for (const u8* q = p + 4; q < p + 1028; q += 32) {
+        const u32 m = (u32)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_loadu_si256((const __m256i*)q), want)));
+        if (!m) continue;
+        const u32 next = fr_be32(q + 4u * (u32)__builtin_ctz(m) + 4u);
+        if ((next & 0xF0000000u) == LD_MESH_TAG) _mm_prefetch((const char*)&g_ld_mesh_inst[(next & 0x0FFFFFFFu) % LD_MESH_INSTS], _MM_HINT_T0);
+        return;
+    }
+}
 static inline __attribute__((always_inline)) int fr_walk(const fr_file* f, const gcm_frun_ctx* c, u32 put, int budget,
                                                          const int check, u32* why_out)
 {
     extern uint8_t* vm_base;
     gcm_walk_line* const at = f->at;
-    const u8* const vm = vm_base;
+    const u8* const vm = vm_base; const int ahead = g_ld_ahead > 0;
     u32* const tr_off = f->tr_off; u32* const tr_w = f->tr_w;
     u32 get = at->getoff, ti = at->tr_i, last = at->last_ring, mea = at->method_ea, why;
     const u32 te = ti + (u32)budget;   /* the trace index at which the budget is gone */
@@ -289,6 +314,7 @@ static inline __attribute__((always_inline)) int fr_walk(const fr_file* f, const
             const u32 count = (w >> 18) & 0x7FFu, mi = (w >> 2) & 0x7FFu, ni = w & 0x40000000u;
             const u32 next = off + 4u + count * 4u;
             const u8* const p = base + off + 4u;
+            if (ahead) _mm_prefetch((const char*)p + 640, _MM_HINT_T0);
             if (__builtin_expect(!count, 0)) {
                 if (w) { why = FRX_COUNT0; goto out; }
                 /* empty words (0: a packet of no arguments): the walk steps over each, one budget unit and one trace entry */
@@ -320,6 +346,11 @@ static inline __attribute__((always_inline)) int fr_walk(const fr_file* f, const
                 f->r->seen[0x0100u >> 2] += count;
                 f->r->regs[0x0100u >> 2] = fr_be32(base + next - 4u);
                 f->pk[count >= 4u]++; f->words[count >= 4u] += count;
+                break;
+            case FRC_MESH:
+                if (count != 1u) goto call;
+                fr_plain1(f, mi, p);
+                fr_ahead(p, vm);
                 break;
             case FRC_CONST: {
                 if (ni || (count & 3u) != 1u || count > 33u || count < 5u) goto call;

@@ -660,7 +660,8 @@ static void spu_dma_audit_atomic(const uint8_t* line_before, uint32_t ea)
     else if (v <= 8 || (v & (v - 1)) == 0) spu_dma_audit_line("atomic line write into RSX memory", ea, 128u, 128u);
 }
 
-void spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int locked)
+/* Returns 1 for a PUT over a park (a hole of a stream, filled), else 0. */
+int spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int locked)
 {
     if (__builtin_expect(s_put_order < 0, 0)) spu_dma_rsx_env();
     if (__builtin_expect(s_put_audit != 0, 0) && spu_put_audit_on()) spu_dma_audit_put(d, n, ea, locked);
@@ -688,15 +689,19 @@ void spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int
             __atomic_store_n((uint64_t*)(void*)(d + 8), hi, __ATOMIC_RELEASE);
             __atomic_store_n((uint64_t*)(void*)d, lo, __ATOMIC_RELEASE);
             if (pause && s_tear_post) spu_dma_tear_pause();
-            const unsigned long long c = __atomic_add_fetch(&s_park_head_n, 1, __ATOMIC_RELAXED);
-            if (!locked && (c <= 4 || (c & (c - 1)) == 0))  /* never print under the lock-line lock */
-                fprintf(stderr, "[spu-dma] park-head PUT #%llu written last: ea 0x%08X size 0x%X\n", c, ea, n);
-            return;
+            /* v01.09: the first four only. It was a locked add at each: a line all SPU threads write, and a wait for every store before it
+             * (the hole's lines, which another core wrote last): with the block note below a fifth of an EDGE job. */
+            if (__builtin_expect(s_park_head_n < 4u, 0)) {
+                const unsigned long long c = __atomic_add_fetch(&s_park_head_n, 1, __ATOMIC_RELAXED);
+                if (!locked && c <= 4)                      /* never print under the lock-line lock */
+                    fprintf(stderr, "[spu-dma] park-head PUT #%llu written last: ea 0x%08X size 0x%X\n", c, ea, n);
+            }
+            return 1;
         }
-        if (!s_tear_every) { spu_dma_copy(d, s, n); return; }
+        if (!s_tear_every) { spu_dma_copy(d, s, n); return 0; }
         order = 0;                          /* the tear test on the other PUTs: front to back */
     }
-    if (!order && !s_tear_every) { spu_dma_copy(d, s, n); return; }
+    if (!order && !s_tear_every) { spu_dma_copy(d, s, n); return 0; }
     uint32_t cut = n;                       /* GCM_TEAR_TEST: where to stop, n = nowhere */
     if (s_tear_every && !locked) {
         const uint32_t k = spu_dma_find_park(d, n, ea);
@@ -710,14 +715,14 @@ void spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int
     if (s_tear_post && cut < n) {           /* the whole PUT, then the pause */
         spu_dma_copy(d, s, n);
         spu_dma_tear_pause();
-        return;
+        return 0;
     }
     if (!order) {
-        if (cut >= n) { spu_dma_copy(d, s, n); return; }
+        if (cut >= n) { spu_dma_copy(d, s, n); return 0; }
         memcpy(d, s, cut);
         spu_dma_tear_pause();
         memcpy(d + cut, s + cut, n - cut);
-        return;
+        return 0;
     }
     uint32_t o = n;
     if (o & 15u) {                          /* a DMA under 16 bytes */
@@ -737,6 +742,20 @@ void spu_dma_copy_rsx(uint8_t* d, const uint8_t* s, uint32_t n, uint32_t ea, int
         }
 #endif
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    }
+    return 0;
+}
+
+/* SPU_LAZY (spu_lazy.h): the streams a job left out and reads after all. */
+volatile int g_spu_lazy;
+__attribute__((aligned(64))) uint64_t g_spu_lazy_tab[SPU_LAZY_N];
+void spu_lazy_fetch(spu_context* spu, uint32_t set)
+{
+    for (uint32_t k = 0; k < 2u; k++) {
+        spu_lazy_note* const p = &spu->lazy[2u * set + k]; const uint32_t size = p->size;
+        if (!size) continue;
+        p->size = 0;
+        mfc_do_transfer(spu, p->lsa, p->ea, size, 0x40u /* GET */);
     }
 }
 

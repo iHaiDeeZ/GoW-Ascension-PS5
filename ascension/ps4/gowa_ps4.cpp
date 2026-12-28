@@ -83,6 +83,7 @@ const char* data_dir() { return "/data/GOWA"; }
 
 // the lab's "egpu" (host/spu/edge_gpu_light.c, v00.29): EDGE's vertex lighting on the GPU, GOWA_EDGE_GPU live
 extern "C" void edge_gpu_light_lab(const char* arg, char* out, size_t size);
+extern "C" void edge_mesh_lab(const char* arg, char* out, size_t size);   // GOWA_EDGE_MESH (host/spu/edge_mesh.c)
 extern "C" void ps4_vm_big_stats(uint32_t out[4]);   // GUEST_2M (ps4_vm.c)
 extern "C" void st_pool_lab(const char* arg, char* out, unsigned long size);   // the lab's "stpool" (spu_stask.inc, v00.95)
 extern "C" void ppu_icall_lab(const char* arg, char* out, unsigned long size);   // the lab's "icall" (ppu_loader.cpp, v01.00)
@@ -595,6 +596,9 @@ __attribute__((constructor(200))) void gowa_early() {
     set_default("LD_TEX_HASH_EVERY", "8");
     // v01.07: the game's moves of textures within video memory (up to 4 MB in one blit) as one streaming copy (cellGcmSys.c).
     set_default("LD_BLIT_NT", "3");
+    /* v01.09: what EDGE makes of a rigid mesh is kept from frame to frame (ascension host/spu/edge_mesh.c). It brings with it: the ones that move
+     * (GOWA_EDGE_MOVE), the jobs' inputs read only when needed (GOWA_EDGE_LAZY), and the renderer's own copies (LD_MESH_POOL); each has its "=0". */
+    set_default("GOWA_EDGE_MESH", "1");
 
     // Pictures for the lab ("shot"): the renderer's frame dump (LD_FRAME_DUMP) into /data/GOWA/shots, only when
     // asked (no periodic dumps: LD_FRAME_DUMP_FROM past any frame).
@@ -1204,7 +1208,7 @@ extern "C" int g_ld_prefetch, g_ld_wk_delay_ns;
 extern "C" int g_gcm_park_notice;
 extern "C" volatile int g_spu_ll_seq;   // v01.00: spu_coherency.c, SPU_LL_SEQ
 // v00.99's own switches: rsx_vtx_late.h, rsx_vtx_run.h, rsx_tex_swatch.h, rsx_live_draw.c, rsx_ld_present.h, edge_sw99.h
-extern "C" volatile int g_ld_eg_skip, g_ld_vtx_run, g_ld_vtx_pos, g_ld_vtx_help, g_ld_vtx_list, g_ld_vtx_labels, g_ld_fd_early, g_ld_vtx_idle, g_ld_vtx_behind, g_ld_vtx_leave, g_ld_idx_note_on, g_ld_vtx_wide, g_w2_merge, g_ld_tex_swatch, g_ld_tex_miss_crc, g_ld_split_present_want, g_edge_sw99[16];
+extern "C" volatile int g_edge_move, g_ld_ahead, g_ld_mesh_pool, g_ld_eg_skip, g_ld_vtx_run, g_ld_vtx_pos, g_ld_vtx_help, g_ld_vtx_list, g_ld_vtx_labels, g_ld_fd_early, g_ld_vtx_idle, g_ld_vtx_behind, g_ld_vtx_leave, g_ld_idx_note_on, g_ld_vtx_wide, g_w2_merge, g_ld_tex_swatch, g_ld_tex_miss_crc, g_ld_split_present_want, g_edge_sw99[16];
 extern "C" volatile int g_w2_frun, g_gcm_report_fast;   // rsx_fifo_run.h, gcm_walk_fast.h
 extern "C" volatile int g_ld_fps_2way, g_ld_fp1, g_ld_pso_count, g_ld_surf_keys, g_ld_surf_probe_memo;   // rsx_ld_fps2way.h, _fp1pass.h, _psocount.h, _surfkeys.h
 extern "C" void spurs_lane_prio_lab(const char* arg, char* out, size_t size);   // the lab's "spr" (cellSpurs.c)
@@ -1226,7 +1230,7 @@ extern "C" volatile int g_spurs_poll_kick, g_lwm_spin_us, g_sys_usleep_spin_us, 
 void lab_sw(int fd, const char* arg)
 {
     static const struct { const char* name; int* v; } k[] = { { "llseq", (int*)&g_spu_ll_seq }, { "ldpf", &g_ld_prefetch }, { "wkns", &g_ld_wk_delay_ns }, { "flash", (int*)&g_ld_flash }, { "idx", &g_edge_idx }, { "ibirq", &g_spu_ib_sw.irq }, { "texdup", (int*)&g_ld_tex_dd_post }, { "gputhr", (int*)&g_ps5_gpu_threads }, { "texback", (int*)&g_ld_tex_back }, { "pknotice", &g_gcm_park_notice },
-        { "egskip", (int*)&g_ld_eg_skip }, { "vrun", (int*)&g_ld_vtx_run }, { "vpos", (int*)&g_ld_vtx_pos }, { "vhelp", (int*)&g_ld_vtx_help }, { "vlist", (int*)&g_ld_vtx_list }, { "vlabel", (int*)&g_ld_vtx_labels }, { "fdearly", (int*)&g_ld_fd_early }, { "vidle", (int*)&g_ld_vtx_idle }, { "vbehind", (int*)&g_ld_vtx_behind }, { "vleave", (int*)&g_ld_vtx_leave }, { "idxnote", (int*)&g_ld_idx_note_on }, { "vwide", (int*)&g_ld_vtx_wide }, { "merge", (int*)&g_w2_merge }, { "texsw", (int*)&g_ld_tex_swatch },
+        { "egskip", (int*)&g_ld_eg_skip }, { "vrun", (int*)&g_ld_vtx_run }, { "vpos", (int*)&g_ld_vtx_pos }, { "vhelp", (int*)&g_ld_vtx_help }, { "mpool", (int*)&g_ld_mesh_pool }, { "ahead", (int*)&g_ld_ahead }, { "move", (int*)&g_edge_move }, { "vlist", (int*)&g_ld_vtx_list }, { "vlabel", (int*)&g_ld_vtx_labels }, { "fdearly", (int*)&g_ld_fd_early }, { "vidle", (int*)&g_ld_vtx_idle }, { "vbehind", (int*)&g_ld_vtx_behind }, { "vleave", (int*)&g_ld_vtx_leave }, { "idxnote", (int*)&g_ld_idx_note_on }, { "vwide", (int*)&g_ld_vtx_wide }, { "merge", (int*)&g_w2_merge }, { "texsw", (int*)&g_ld_tex_swatch },
         { "texcrc", (int*)&g_ld_tex_miss_crc }, { "frun", (int*)&g_w2_frun }, { "repfast", (int*)&g_gcm_report_fast },
         { "fps2", (int*)&g_ld_fps_2way }, { "fp1", (int*)&g_ld_fp1 }, { "psoc", (int*)&g_ld_pso_count }, { "skeys", (int*)&g_ld_surf_keys }, { "smemo", (int*)&g_ld_surf_probe_memo }, { "pqueue", (int*)&g_ld_split_present_want },
         { "d640p", (int*)&g_edge_sw99[0] }, { "d640c", (int*)&g_edge_sw99[1] }, { "pl74c", (int*)&g_edge_sw99[2] },
@@ -1370,6 +1374,84 @@ void lab_shot(int fd) {
     lab_send_file(fd, game, gname);
 }
 
+// pics a | pics b | pics clear | pics report | pics small a|b [x y w h]: two sets of the game's pictures compared here, so that no picture has to go
+// over the network (scripts/ps5/pic-diff.py): of each pixel's colours the lowest and the highest in each set. What lies between the sets'
+// ranges is the difference between them; what moves by itself is inside the ranges.
+struct lab_pics { int w, h, n[2]; uint8_t *lo[2], *hi[2]; } s_pics;
+void lab_pics_cmd(int fd, const char* arg) {
+    char line[400];
+    lab_pics& P = s_pics;
+    const size_t px = (size_t)P.w * (size_t)P.h * 3;
+    if (!strncmp(arg, "clear", 5)) { for (int i = 0; i < 2; i++) P.n[i] = 0; lab_say(fd, "pics: none\n"); return; }
+    if ((arg[0] == 'a' || arg[0] == 'b') && !arg[1]) {
+        const int k = arg[0] - 'a', n = rsx_live_draw_request_shot();
+        char game[160], window[160];
+        snprintf(window, sizeof window, "%s/shots/frame_%06d_window.ppm", data_dir(), n);
+        snprintf(game, sizeof game, "%s/shots/frame_%06d.ppm", data_dir(), n);
+        const long long size = n < 0 ? -1 : settled_size(game, 15000);
+        int w = 0, h = 0, m = 0;
+        FILE* f = size > 0 ? fopen(game, "rb") : nullptr;
+        if (!f || fscanf(f, "P6 %d %d %d", &w, &h, &m) != 3 || fgetc(f) == EOF || w < 16 || h < 16 || w > 4096 || h > 2304) {
+            if (f) fclose(f);
+            lab_say(fd, "pics: no picture\n");
+            return;
+        }
+        if (w != P.w || h != P.h || !P.lo[0]) {
+            for (int i = 0; i < 2; i++) { free(P.lo[i]); free(P.hi[i]); P.lo[i] = (uint8_t*)malloc((size_t)w * h * 3); P.hi[i] = (uint8_t*)malloc((size_t)w * h * 3); P.n[i] = 0; }
+            P.w = w; P.h = h;
+        }
+        const size_t all = (size_t)w * h * 3;
+        uint8_t* t = (uint8_t*)malloc(all);
+        if (t && P.lo[k] && P.hi[k] && fread(t, 1, all, f) == all) {
+            if (!P.n[k]) { memcpy(P.lo[k], t, all); memcpy(P.hi[k], t, all); }
+            else for (size_t i = 0; i < all; i++) { if (t[i] < P.lo[k][i]) P.lo[k][i] = t[i]; if (t[i] > P.hi[k][i]) P.hi[k][i] = t[i]; }
+            P.n[k]++;
+        }
+        free(t); fclose(f); unlink(game);
+        settled_size(window, 3000); unlink(window);
+        snprintf(line, sizeof line, "pics: %dx%d, a %d, b %d\n", w, h, P.n[0], P.n[1]);
+        lab_say(fd, line);
+        return;
+    }
+    if (!P.lo[0] || !P.n[0]) { lab_say(fd, "pics: nothing yet\n"); return; }
+    if (!strncmp(arg, "small ", 6)) {   // a quarter of the size, or a piece as it is: raw RGB after a "file" line
+        char which = 'a'; int x = 0, y = 0, w = 0, h = 0;
+        const int got = sscanf(arg + 6, "%c %d %d %d %d", &which, &x, &y, &w, &h);
+        const uint8_t* q = P.hi[which == 'b'];
+        const int st = got == 5 ? 1 : 4;
+        if (got != 5) { x = y = 0; w = P.w; h = P.h; }
+        if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > P.w || y + h > P.h) return;
+        snprintf(line, sizeof line, "file pic_%c_%dx%d.rgb %d\n", which, w / st, h / st, (w / st) * (h / st) * 3);
+        lab_say(fd, line);
+        for (int j = 0; j < h / st; j++) { static uint8_t row[4096 * 3]; for (int i = 0; i < w / st; i++) memcpy(row + 3 * i, q + ((size_t)(y + j * st) * P.w + x + i * st) * 3, 3); lab_send(fd, (const char*)row, (size_t)(w / st) * 3); }
+        return;
+    }
+    if (!P.n[1]) { lab_say(fd, "pics: no b yet\n"); return; }
+    const int bw = P.w / 16, bh = P.h / 16;
+    double own = 0, only = 0; long long over = 0, any = 0;
+    struct { double v; int x, y; } top[8] = {};
+    for (int y = 0; y < bh; y++) for (int x = 0; x < bw; x++) {
+        long long sum = 0;
+        for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
+            const size_t at = ((size_t)(y * 16 + j) * P.w + x * 16 + i) * 3;
+            int g = 0, o = 0;
+            for (int c = 0; c < 3; c++) {
+                const int a = P.lo[1][at + c] - P.hi[0][at + c], b = P.lo[0][at + c] - P.hi[1][at + c], r = P.hi[0][at + c] - P.lo[0][at + c];
+                if (a > g) g = a; if (b > g) g = b; if (r > o) o = r;
+            }
+            sum += g; own += o; over += g > 8; any += g > 0;
+        }
+        only += (double)sum;
+        const double v = (double)sum / 256;
+        for (int k = 0; k < 8; k++) if (v > top[k].v) { for (int m = 7; m > k; m--) top[m] = top[k == m ? m : m - 1]; top[k].v = v; top[k].x = x * 16; top[k].y = y * 16; break; }
+    }
+    const double np = (double)bw * bh * 256;
+    snprintf(line, sizeof line, "pics: %dx%d, %d against %d; by itself %.3f of 255; between the sets %.5f, pixels apart %lld, by more than 8: %lld\n", P.w, P.h, P.n[0], P.n[1], own / np, only / np, any, over);
+    lab_say(fd, line);
+    for (int k = 0; k < 8 && top[k].v > 0; k++) { snprintf(line, sizeof line, "  block x %d y %d: %.2f\n", top[k].x, top[k].y, top[k].v); lab_say(fd, line); }
+    (void)px;
+}
+
 // -1: not to be had now
 int lab_listen(int port) {
     const int ls = socket(AF_INET, SOCK_STREAM, 0);
@@ -1439,6 +1521,7 @@ void* lab_thread(void* arg) {
 #endif
                 else if (!strncmp(cmd, "profile", 7)) lab_profile(fd, cmd[7] ? cmd + 8 : "");
                 else if (!strncmp(cmd, "shot", 4)) lab_shot(fd);
+                else if (!strncmp(cmd, "pics", 4)) lab_pics_cmd(fd, cmd[4] ? cmd + 5 : "");
                 else if (!strncmp(cmd, "pool", 4)) lab_pool(fd, cmd[4] ? cmd + 5 : "");
                 else if (!strncmp(cmd, "sched", 5)) lab_sched(fd, cmd[5] ? cmd + 6 : "");
                 else if (!strncmp(cmd, "sw", 2) && (!cmd[2] || cmd[2] == ' ')) lab_sw(fd, cmd[2] ? cmd + 3 : "");
@@ -1531,6 +1614,11 @@ void* lab_thread(void* arg) {
                 else if (!strncmp(cmd, "egpu", 4)) {   // egpu [0|1|2|reset|diag [n]|bin 0|1|nt 0|1]: GOWA_EDGE_GPU (and _BIN, _NT) live, counts
                     static char out[8192];   // (edge-gpu3: the transform pass lines too)
                     edge_gpu_light_lab(cmd[4] ? cmd + 5 : "", out, sizeof out);
+                    lab_say(fd, out);
+                }
+                else if (!strncmp(cmd, "mesh", 4)) {   // mesh [0|1]: GOWA_EDGE_MESH live, counts
+                    static char out[2048];
+                    edge_mesh_lab(cmd[4] ? cmd + 5 : "", out, sizeof out);
                     lab_say(fd, out);
                 }
                 else if (!strncmp(cmd, "icall", 5)) {   // icall [0|1]: PPU_ICALL_TAB live (ppu_loader.cpp)

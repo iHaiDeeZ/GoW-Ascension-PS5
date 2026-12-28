@@ -332,8 +332,10 @@ int rsx_live_draw_label_later(uint32_t addr, uint32_t val)
     __atomic_store_n(&s_vh_put.v, put + 1u, __ATOMIC_RELEASE);
     return 1;   /* (the recorder is awake: a conversion went before it) */
 }
+extern void edge_mesh_report(double secs) __attribute__((weak));   /* GOWA_EDGE_MESH (ascension host/spu/edge_mesh.c) */
 static void ld_vh_report(void)
 {
+    if (edge_mesh_report) edge_mesh_report(5.0);
     static int st = -1;
     if (st < 0) { const char* e = getenv("LD_VTX_HELP_STATS"); st = e && *e && *e != '0'; }
     static long long lb;

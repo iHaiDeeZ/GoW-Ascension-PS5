@@ -21,6 +21,7 @@
 
 #include "ps3emu/ps3_trace.h"
 #include "ps3emu/ld_idx_note.h"
+#include "ps3emu/ld_mesh.h"
 #include "../../runtime/platform/host_thread_name.h"   /* ps3_host_thread_name */
 #include <math.h>
 #include "rsx_live_draw.h"
@@ -114,6 +115,11 @@ volatile int g_ld_eg_want, g_ld_eg_ready, g_ld_eg_diag;
 volatile int g_ld_eg_bin_want, g_ld_eg_bin_ready;   /* v00.36 (GOWA_EDGE_GPU_BIN): never ready here */
 volatile int g_ld_eg_nt_want, g_ld_eg_nt_ready;     /* edge-gpu3 (GOWA_EDGE_GPU_NT): never ready here */
 int (*volatile g_ld_eg_lookup)(const unsigned char* v0, void* out, unsigned cap);
+int (*volatile g_ld_eg_lookup_at)(uint32_t rec16, uint32_t gen, void* out, unsigned cap);   /* v01.09, GOWA_EDGE_MESH: no window here */
+ld_mesh_inst g_ld_mesh_inst[LD_MESH_INSTS];
+volatile int g_ld_mesh_up;
+ld_mv_log g_ld_mv;
+volatile int g_ld_ahead, g_ld_mesh_pool;
 volatile int g_ld_eg_skip, g_ld_vtx_run;            /* rsx_vtx_late.h, rsx_vtx_run.h: nothing to switch here */
 void rsx_eg_report(char* out, size_t size)
 { static const char m[] = "  renderer: no D3D12 in this build\n"; size_t i = 0; for (; size && m[i] && i + 1 < size; i++) out[i] = m[i]; if (size) out[i] = 0; }
@@ -348,8 +354,11 @@ volatile long long g_ld_present_main, g_ld_present_movie;
  * the last 3 s and no movie, for about a second (60 frames) in a row, is God
  * of War: Ascension's loading screen -- raise g_ps3_load_turbo (cellGcmSys.c)
  * so the game runs it at LD_TURBO_HZ; the first frame that is not drops it.
+ * v01.09: a kept mesh (rsx_mesh.h) is drawn whole even when none of it is in view, where the title's own job culled it
+ * and sent no draw: such draws, up to 8 a frame, are not counted (the loading screen had 5 draws in place of 4).
  * Called once per presented game frame. */
 extern volatile int g_ps3_load_turbo;
+static long long g_ld_mesh_draws;   /* rsx_mesh.h */
 extern volatile unsigned long long g_ps3_last_fs_read_us;
 static void ld_pso_hold_load(int loading);   /* LD_PSO_LOAD_HOLD */
 extern double ps3_load_turbo_hz(void);
@@ -396,7 +405,19 @@ static void ld_turbo_update(int movie)
     const long long d = g_ld_draws_total - last_draws;
     last_draws = g_ld_draws_total;
     const int reading = g_ps3_last_fs_read_us && ps3_qpc_us() - g_ps3_last_fs_read_us < 3000000ull;
-    frames = (!movie && d >= 1 && d <= 4 && reading) ? (frames < 1000000 ? frames + 1 : frames) : 0;
+    static long long last_kept;
+    const long long kept = g_ld_mesh_draws - last_kept;
+    last_kept = g_ld_mesh_draws;
+    frames = (!movie && d >= 1 && d - (kept <= 8 ? kept : 0) <= 4 && reading) ? (frames < 1000000 ? frames + 1 : frames) : 0;
+    {   /* LD_TURBO_LOG=1: what a frame near a loading screen looks like, one line per change */
+        static int lg = -1, ln; static long long ld = -1, same; static int lr = -1;
+        if (lg < 0) { const char* e = getenv("LD_TURBO_LOG"); lg = e && *e == '1'; }
+        if (lg && (d < 60 || ld < 60)) {
+            if (d == ld && reading == lr) same++;
+            else if (ln < 4000 && ++ln) { fprintf(stderr, "[turbo-log] after %lld alike: draws %lld (%lld kept meshes), reading %d, movie %d, run %d\n", same, d, kept, reading, movie, frames); same = 0; }
+        }
+        ld = d; lr = reading;
+    }
     const int want = frames >= 60;
     if (want != g_ps3_load_turbo) {
         g_ps3_load_turbo = want;
@@ -20647,11 +20668,18 @@ ld_idx_note g_ld_idx_note[LD_IDX_NOTES] __attribute__((aligned(64)));
 volatile int g_ld_idx_note_on = -1;
 long long g_ld_idx_hit, g_ld_idx_miss, g_ld_idx_bad;
 extern uint8_t* vm_base;
+#include "rsx_mesh.h"
 static int ld_idx_note_find(const u8* src, u32 n, u32* lo, u32* hi)
 {
     if (__builtin_expect(g_ld_idx_note_on < 0, 0)) { const char* e = getenv("LD_IDX_NOTE"); g_ld_idx_note_on = e && *e ? atoi(e) : 1; }
     if (!g_ld_idx_note_on) return 0;
     const u32 ea = (u32)(src - vm_base);
+    if (ea - LD_MESH_EA < LD_MESH_BYTES) {   /* v01.09: a kept mesh says it itself */
+        ld_mesh_inst in; const ld_mesh_hdr* const h = ld_mesh_cur(&in);
+        if (!h || h->ni != n || ea != LD_MESH_EA + in.off + 128u) return 0;
+        *lo = h->lo; *hi = h->hi; g_ld_mesh_draws++;
+        return 1;
+    }
     const ld_idx_note* t = &g_ld_idx_note[LD_IDX_NOTE_AT(ea)];
     if (__atomic_load_n(&t->ea, __ATOMIC_ACQUIRE) != ea) return 0;
     const u32 m = t->n, r = t->range, w = t->when;
@@ -21664,6 +21692,7 @@ static void gp_setup(void)
 /* GOWA_EDGE_GPU_SKIP: what that pass writes over is not converted; and LD_VTX_RUN's other half (v00.99) */
 #include "rsx_vtx_help.h"
 #include "rsx_vtx_late.h"
+#include "rsx_mesh_pool.h"   /* v01.09, LD_MESH_POOL */
 
 /* walkfast WF_FPLAN (see edits\e3_fplan.py) */
 static int s_wf_fplan = -1, s_wf_fplan_check;
@@ -24349,7 +24378,7 @@ static int ld_draw_reuse_try(u32 prim, u32 n_tri, int indexed, u32 vertex_stride
     if (dc.raw == 2) gp_bind_vb(gg2_rec_va(2, g.vb) + g.vb_used);   /* GP_PULL */
     else if (vertex_stride) {
         D3D12_VERTEX_BUFFER_VIEW vbv;
-        vbv.BufferLocation = ld_vl_vb(gg2_rec_va(2, g.vb) + g.vb_used);   /* GOWA_EDGE_GPU: the lit copy */
+        vbv.BufferLocation = ld_mp_vb(gg2_rec_va(2, g.vb) + g.vb_used);   /* GOWA_EDGE_GPU: the lit copy; LD_MESH_POOL */
         vbv.StrideInBytes = vertex_stride;
         vbv.SizeInBytes = (u32)vb_bytes;
         LD_CL(IASetVertexBuffers, 0, 1, &vbv);
@@ -24360,7 +24389,7 @@ static int ld_draw_reuse_try(u32 prim, u32 n_tri, int indexed, u32 vertex_stride
     }
     if (indexed) {
         D3D12_INDEX_BUFFER_VIEW ibv;
-        ibv.BufferLocation = gg2_rec_va(3, g.ib) + g.ib_used;
+        ibv.BufferLocation = gg2_rec_va(3, g.ib) + ld_mp_ib();
         ibv.SizeInBytes = (u32)ib_bytes;
         ibv.Format = dc.ib16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;   /* DRAWOPT_IDX */
         LD_CL(IASetIndexBuffer, &ibv);
@@ -24412,8 +24441,8 @@ static int ld_draw_reuse_try(u32 prim, u32 n_tri, int indexed, u32 vertex_stride
     ld_bl_end();   /* LD_BAR_LAZY */
     g_ld_stats.groups_executed++;
     ld_fz_inc_drawn();   /* LD_FLOOR_ZERO: a target redrawn after a held frame */
-    g.vb_used += (u32)vb_bytes;
-    g.ib_used += (u32)ib_bytes;
+    if (s_mp.on) g.vb_used += s_mp.adv;   /* LD_MESH_POOL */
+    else { g.vb_used += (u32)vb_bytes; g.ib_used += (u32)ib_bytes; }
     g_ld_reuse_hits++;
     LD_NEST_E(6, t_note);
     return 1;
@@ -26857,6 +26886,29 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     dc.wk_vdefer = 0;
     ld_vl_begin();   /* GOWA_EDGE_GPU_SKIP, LD_VTX_RUN */
     dc.raw = 0;   /* LD_VTX_RAW */
+    int indexed = 0; u32 n_tri, vertex_stride, uploaded_vertices; u64 draw_vb_bytes, draw_ib_bytes;
+    s_mp.on = s_mp.fill = s_mp.chk = 0; s_mp.mv = 0;
+    if (g_ld_mesh_up && (g_ld_mesh_pool > 0 || g_ld_mv.base)) {   /* LD_MESH_POOL: a kept mesh whose vertexes and indexes the GPU has already */
+        ld_mesh_inst mi;
+        if (ld_mp_find(prim, &used_layout, &mi)) {
+            indexed = 1; n_tri = s_mp.h->ni; vertex_stride = used_layout.stride; uploaded_vertices = s_mp.nv;
+            draw_vb_bytes = (u64)s_mp.nv * vertex_stride; draw_ib_bytes = (u64)n_tri * 2u;
+            dc.ib16 = 1; dc.n_refs = dc.n_verts = s_mp.nv; dc.n_source_refs = n_tri; dc.refs_remapped = 1; dc.layout = used_layout;
+            g_w2_bv = -(INT)s_mp.lo;
+            g_ld_mesh_draws++; s_wk_cls = 1;
+            { extern volatile long long g_ld_vtx_total, g_ld_vtx_big, g_ld_draws_total, g_ld_draws_big;
+              g_ld_vtx_total += s_mp.nv; g_ld_draws_total++;
+              if (s_mp.nv >= 2048) { g_ld_vtx_big += s_mp.nv; g_ld_draws_big++; } }
+            if ((u64)g.vb_used + draw_vb_bytes > ld_ring_hi(VERT_BUFFER_SIZE)) {   /* (its lit copy has a place like any other draw's) */
+                ld_flush(LD_FLUSH_VERTEX_RING);
+                g_ld_ring_recycles++;
+                ld_rings_reset();
+            }
+            ld_mp_light(&used_layout, &mi);
+            LD_DP(LDP_UPLOAD);
+            goto uploaded;
+        }
+    }
     if (ld_vertex_compact_payload()) {
         gg2_fetch_hoisted(&used_layout, 1);
     } else if (ld_vertex_hoist_fetch()) {
@@ -26878,12 +26930,11 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
 
     /* Preserve validated occurrence order while allowing repeated compact
      * vertex references to share one fetched and uploaded payload. */
-    int indexed = 0;
     if (!rsx_vertex_topology_plan(prim, dc.refs_remapped, &indexed)) {
         g_ld_stats.group_drop_primitive++;
         return;
     }
-    u32 n_tri = indexed
+    n_tri = indexed
         ? topology_index_count(prim)
         : dc.n_source_refs - dc.n_source_refs % 3;
 
@@ -26894,16 +26945,16 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
 
     live_a010_geom_trace(prim, n_tri);
 
-    const u32 vertex_stride =
+    vertex_stride =
         ld_vertex_compact_payload() ? used_layout.stride : VERT_STRIDE;
-    const u32 uploaded_vertices = indexed ? dc.n_verts : n_tri;
+    uploaded_vertices = indexed ? dc.n_verts : n_tri;
     const void* vertex_data = ld_vertex_compact_payload()
         ? (const void*)dc.compact_verts : (const void*)dc.verts;
-    u64 draw_vb_bytes = dc.raw == 2 ? gp_vb_need((u64)uploaded_vertices * vertex_stride) :   /* GP_PULL: room for either */
+    draw_vb_bytes = dc.raw == 2 ? gp_vb_need((u64)uploaded_vertices * vertex_stride) :   /* GP_PULL: room for either */
         dc.raw ? dc.raw_vb_bytes : (u64)uploaded_vertices * vertex_stride;
     /* DRAWOPT_IDX: 16-bit indices when every index fits (no 0xFFFF either) */
     dc.ib16 = indexed && (!dc.raw || dc.raw == 2) && !dc.vx_pending && uploaded_vertices <= 65535u && ld_dopt(DOPT_IDX);
-    const u64 draw_ib_bytes = indexed ? (u64)n_tri * (dc.ib16 ? 2u : 4u) : 0;
+    draw_ib_bytes = indexed ? (u64)n_tri * (dc.ib16 ? 2u : 4u) : 0;
     if (indexed && !dc.ib16 && (g.ib_used & 3u)) g.ib_used = (g.ib_used + 3u) & ~3u;   /* 32-bit views: 4-byte aligned */
     /* LD_ASYNC_RINGS: this pair's part of the vertex and index rings. */
     const u64 vb_lo = ld_ring_lo(VERT_BUFFER_SIZE), vb_hi = ld_ring_hi(VERT_BUFFER_SIZE);
@@ -27034,8 +27085,12 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     ld_eg_note_draw(&used_layout, vertex_stride, draw_vb_bytes);   /* GOWA_EDGE_GPU: drawn from the lit copy if marked */
     if (s_vl.defer) {   /* GOWA_EDGE_GPU_SKIP: its vertices, without what only the pass writes when it took the draw */
         if (!ld_vl_upload(&used_layout, draw_vb_bytes)) { g_ld_stats.group_drop_fetch++; return; }
+        if (__builtin_expect(s_mp.chk, 0) && dc.ib16) ld_mp_compare(vertex_stride, n_tri);   /* LD_MESH_POOL=2 */
+        if (s_mp.fill) ld_mp_fill(vertex_stride);   /* LD_MESH_POOL: a kept mesh's first draw */
         LD_DP(LDP_UPLOAD);
     }
+    if (__builtin_expect(s_mp.mv != 0, 0)) ld_mv_patch(&used_layout, vertex_stride);   /* GOWA_EDGE_MOVE: not from the pool */
+uploaded:
     /* LD_DRAW_REUSE: the previous draw's bindings, when they still hold. */
     if (gg2_reuse_try(prim, n_tri, indexed, vertex_stride, draw_vb_bytes, draw_ib_bytes,
                           ld_vertex_mask_signature() ? (dc.raw ? &dc.layout : &used_layout) : NULL,
@@ -28128,7 +28183,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     LD_DP(LDP_STATE);
 
     D3D12_VERTEX_BUFFER_VIEW vbv;
-    vbv.BufferLocation = ld_vl_vb(gg2_rec_va(2, g.vb) + g.vb_used);   /* GOWA_EDGE_GPU: the lit copy */
+    vbv.BufferLocation = ld_mp_vb(gg2_rec_va(2, g.vb) + g.vb_used);   /* GOWA_EDGE_GPU: the lit copy; LD_MESH_POOL */
     vbv.StrideInBytes = vertex_stride;
     vbv.SizeInBytes = (u32)draw_vb_bytes;
     if (dc.raw == 2) gp_bind_vb(vbv.BufferLocation);   /* GP_PULL */
@@ -28181,7 +28236,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     if (indexed) {
         D3D12_INDEX_BUFFER_VIEW ibv;
         ibv.BufferLocation =
-            gg2_rec_va(3, g.ib) + g.ib_used;
+            gg2_rec_va(3, g.ib) + ld_mp_ib();
         ibv.SizeInBytes = (u32)draw_ib_bytes;
         ibv.Format = dc.ib16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;   /* DRAWOPT_IDX */
         LD_CL(IASetIndexBuffer, &ibv);
@@ -28439,8 +28494,8 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
             fflush(stderr);
         }
     }
-    g.vb_used += (u32)draw_vb_bytes;
-    g.ib_used += (u32)draw_ib_bytes;
+    if (s_mp.on) g.vb_used += s_mp.adv;   /* LD_MESH_POOL */
+    else { g.vb_used += (u32)draw_vb_bytes; g.ib_used += (u32)draw_ib_bytes; }
     ld_profile_note_ring_highwater();
     LD_DP(LDP_POST);
     g_ldp_done++;
@@ -28465,10 +28520,11 @@ static void sink_end(void* user, const rsx_dispatch* r)
 {
     if (__builtin_expect(g_ld_wk_delay_ns > 0, 0)) ld_wk_delay();
     if (__builtin_expect(g_ps3_jl_on, 0)) {   /* the lab's joblog */
-        const uint32_t w[10] = { rsx_dsp_reg(&g.rsx, 0x181Cu), rsx_dsp_reg(&g.rsx, M_COLOR_MASK), rsx_dsp_reg(&g.rsx, 0x0220u), rsx_dsp_reg(&g.rsx, 0x0210u),
+        const uint32_t w[13] = { rsx_dsp_reg(&g.rsx, 0x181Cu), rsx_dsp_reg(&g.rsx, M_COLOR_MASK), rsx_dsp_reg(&g.rsx, 0x0220u), rsx_dsp_reg(&g.rsx, 0x0210u),
                                  rsx_dsp_reg(&g.rsx, 0x0214u), rsx_dsp_reg(&g.rsx, 0x0200u), rsx_dsp_reg(&g.rsx, 0x0204u), rsx_dsp_reg(&g.rsx, M_DEPTH_WRITE),
-                                 rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC), rsx_dsp_reg(&g.rsx, 0x1680u) };
-        ps3_jl_put(3, w, 10);
+                                 rsx_dsp_reg(&g.rsx, M_DEPTH_FUNC), rsx_dsp_reg(&g.rsx, 0x1680u),
+                                 rsx_dsp_reg(&g.rsx, M_CULL_FACE_ENABLE), rsx_dsp_reg(&g.rsx, M_CULL_FACE), rsx_dsp_reg(&g.rsx, M_FRONT_FACE) };
+        ps3_jl_put(3, w, 13);
     }
 #if defined(YZ_PERF_PROFILE)
     const LONGLONG begin = ld_profile_qpc();
@@ -29479,12 +29535,19 @@ int rsx_live_draw_init(void* hwnd, u32 width, u32 height,
         }
     }
 
-    bd.Width = VERT_BUFFER_SIZE;
+    bd.Width = VERT_BUFFER_SIZE + (u64)ld_mp_extra(0);   /* LD_MESH_POOL: the kept meshes behind the ring */
     g.dev->lpVtbl->CreateCommittedResource(g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
         D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&g.vb);
+    if (!g.vb && ld_mp_extra(0)) {
+        fprintf(stderr, "[mesh-pool] no memory: off%c", 10);
+        s_mp.v_head = 0; bd.Width = VERT_BUFFER_SIZE;
+        g.dev->lpVtbl->CreateCommittedResource(g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&g.vb);
+    }
     g.vb->lpVtbl->Map(g.vb, 0, &rr, (void**)&g.vb_mapped);
+    ld_mv_open();   /* GOWA_EDGE_MOVE */
 
-    bd.Width = INDEX_BUFFER_SIZE;
+    bd.Width = INDEX_BUFFER_SIZE + (u64)ld_mp_extra(1);
     g.dev->lpVtbl->CreateCommittedResource(g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
         D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&g.ib);
     g.ib->lpVtbl->Map(g.ib, 0, &rr, (void**)&g.ib_mapped);
@@ -32197,7 +32260,7 @@ static void ld_perf_overlay(ID3D12Resource* bb)
         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {0};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = (UINT64)LD_OVL_PITCH * LD_OVL_H;
+        bd.Width = 2ull * LD_OVL_PITCH * LD_OVL_H;
         bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
         bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -32589,7 +32652,7 @@ static void ld_perf_overlay(ID3D12Resource* bb)
                       ld = g_w2_idx_draws; li = g_w2_idx_indices; for (int k = 0; k < 4; k++) lf[k] = g_w2_idx_fallback[k];
                       lc = g_w2_idx_vchecks; lb = g_w2_idx_vbad; lm = g_w2_idx_mat;
                   }
-                  ld_vtx_late_report(); ld_vf_report(); fr_merge_report();   /* [vtx-skip], [vtx-run] */
+                  ld_vtx_late_report(); ld_mp_report(); ld_vf_report(); fr_merge_report();   /* [vtx-skip], [vtx-run] */
                   if (g_w2_noread_all) { static long long ln; fprintf(stderr, "[w2] noread-all per 5s: %lld draws given zeros%c", g_w2_noread_draws - ln, 10); ln = g_w2_noread_draws; }
                   if (g_w2_ab) {
                       if (g_w2_occl_narms) fprintf(stderr, "[draws] per 5s: w2 window %s arm=%d%c", g_w2_on ? "ON" : "OFF", g_w2_occl_arm, 10);
@@ -32809,38 +32872,49 @@ static void ld_perf_overlay(ID3D12Resource* bb)
     }
 
     if (!s_ld_perf_draw) return;   /* in-game menu: counter hidden, still measured */
-    /* Draw: a dark box, one line per figure. */
-    for (u32 y = 0; y < LD_OVL_H; y++)
-        for (u32 x = 0; x < LD_OVL_W; x++) {
-            u8* p = mapped + (size_t)y * LD_OVL_PITCH + x * 4;
-            const int edge = x == 0 || y == 0 || x == LD_OVL_W - 1 || y == LD_OVL_H - 1;
-            p[0] = p[1] = p[2] = edge ? 90 : 12; p[3] = 255;
-        }
-    char line[32];
-    const u8 fr = fps >= native * 0.95 ? 80 : fps >= native * 0.5 ? 240 : 255;
-    const u8 fg = fps >= native * 0.95 ? 255 : fps >= native * 0.5 ? 200 : 70;
-    snprintf(line, sizeof line, "FPS %5.1f", fps);                 ld_ovl_text(mapped, 8, 6, line, fr, fg, 70);
-    snprintf(line, sizeof line, "MS  %5.1f", ms);                  ld_ovl_text(mapped, 8, 24, line, 230, 230, 230);
-    /* LD_PERF_OVERLAY_REALTIME=1: the title's clock follows real time (God of
-     * War: Ascension with its Unlock FPS patch), so a frame rate below the
-     * target is fewer frames, not slower play: say so instead of a speed. */
-    { static int rt = -1; if (rt < 0) { const char* e = getenv("LD_PERF_OVERLAY_REALTIME"); rt = e && *e == '1'; }
-      if (rt) snprintf(line, sizeof line, "CLK  REAL");
-      else snprintf(line, sizeof line, "SPD %4.0f%%", fps / native * 100.0); }
-    ld_ovl_text(mapped, 8, 42, line, 230, 230, 230);
-    if (cpu >= 0) snprintf(line, sizeof line, "CPU %4.0f%%", cpu); else snprintf(line, sizeof line, "CPU   --");
-    ld_ovl_text(mapped, 8, 60, line, 120, 200, 255);
-    if (gpu >= 0) snprintf(line, sizeof line, "GPU %4.0f%%", gpu); else snprintf(line, sizeof line, "GPU   --");
-    ld_ovl_text(mapped, 8, 78, line, 255, 160, 90);
-    snprintf(line, sizeof line, "SPU %4.0f%%", spu_pct);          ld_ovl_text(mapped, 8, 96, line, 160, 255, 160);
-    snprintf(line, sizeof line, "RSX %4.0f%%", rsx_pct);          ld_ovl_text(mapped, 8, 114, line, 255, 120, 200);
-    if (native >= 100.0) {   /* ovl3: frames over the 120 limit's budget (green under 5 %) */
-        snprintf(line, sizeof line, "OVR %4.1f%%", ov_pct);
-        ld_ovl_text(mapped, 8, 132, line, ov_pct < 5.0 ? 80 : 255, ov_pct < 5.0 ? 255 : 90, 70);
-    } else { snprintf(line, sizeof line, "HLD %5.1f", hold_ms);   ld_ovl_text(mapped, 8, 132, line, 200, 200, 120); }
+    /* Drawn in ordinary memory and copied to the GPU's only when a figure has changed (they do twice a second), into the half of the buffer that no
+     * frame in flight reads: writing it byte by byte into GPU memory each frame was 2 ms of the draw thread. LD_OVL_KEEP=0: drawn each frame. */
+    static u8 img[LD_OVL_PITCH * LD_OVL_H]; static double shown[8]; static int half = -1, keep = -1;
+    if (keep < 0) { const char* e = getenv("LD_OVL_KEEP"); keep = !(e && *e == '0'); }
+    const double figs[8] = { fps, ms, cpu, gpu, spu_pct, rsx_pct, native >= 100.0 ? ov_pct : hold_ms, native };
+    if (half < 0 || !keep || memcmp(shown, figs, sizeof figs)) {
+        memcpy(shown, figs, sizeof figs);
+        /* Draw: a dark box, one line per figure. */
+        for (u32 y = 0; y < LD_OVL_H; y++)
+            for (u32 x = 0; x < LD_OVL_W; x++) {
+                u8* p = img + (size_t)y * LD_OVL_PITCH + x * 4;
+                const int edge = x == 0 || y == 0 || x == LD_OVL_W - 1 || y == LD_OVL_H - 1;
+                p[0] = p[1] = p[2] = edge ? 90 : 12; p[3] = 255;
+            }
+        char line[32];
+        const u8 fr = fps >= native * 0.95 ? 80 : fps >= native * 0.5 ? 240 : 255;
+        const u8 fg = fps >= native * 0.95 ? 255 : fps >= native * 0.5 ? 200 : 70;
+        snprintf(line, sizeof line, "FPS %5.1f", fps);                 ld_ovl_text(img, 8, 6, line, fr, fg, 70);
+        snprintf(line, sizeof line, "MS  %5.1f", ms);                  ld_ovl_text(img, 8, 24, line, 230, 230, 230);
+        /* LD_PERF_OVERLAY_REALTIME=1: the title's clock follows real time (God of
+         * War: Ascension with its Unlock FPS patch), so a frame rate below the
+         * target is fewer frames, not slower play: say so instead of a speed. */
+        { static int rt = -1; if (rt < 0) { const char* e = getenv("LD_PERF_OVERLAY_REALTIME"); rt = e && *e == '1'; }
+          if (rt) snprintf(line, sizeof line, "CLK  REAL");
+          else snprintf(line, sizeof line, "SPD %4.0f%%", fps / native * 100.0); }
+        ld_ovl_text(img, 8, 42, line, 230, 230, 230);
+        if (cpu >= 0) snprintf(line, sizeof line, "CPU %4.0f%%", cpu); else snprintf(line, sizeof line, "CPU   --");
+        ld_ovl_text(img, 8, 60, line, 120, 200, 255);
+        if (gpu >= 0) snprintf(line, sizeof line, "GPU %4.0f%%", gpu); else snprintf(line, sizeof line, "GPU   --");
+        ld_ovl_text(img, 8, 78, line, 255, 160, 90);
+        snprintf(line, sizeof line, "SPU %4.0f%%", spu_pct);          ld_ovl_text(img, 8, 96, line, 160, 255, 160);
+        snprintf(line, sizeof line, "RSX %4.0f%%", rsx_pct);          ld_ovl_text(img, 8, 114, line, 255, 120, 200);
+        if (native >= 100.0) {   /* ovl3: frames over the 120 limit's budget (green under 5 %) */
+            snprintf(line, sizeof line, "OVR %4.1f%%", ov_pct);
+            ld_ovl_text(img, 8, 132, line, ov_pct < 5.0 ? 80 : 255, ov_pct < 5.0 ? 255 : 90, 70);
+        } else { snprintf(line, sizeof line, "HLD %5.1f", hold_ms);   ld_ovl_text(img, 8, 132, line, 200, 200, 120); }
+        half = half < 0 ? 0 : !half;
+        memcpy(mapped + (size_t)half * sizeof img, img, sizeof img);
+    }
 
     D3D12_TEXTURE_COPY_LOCATION src = {0}, dst = {0};
     src.pResource = up; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Offset = (UINT64)half * sizeof img;   /* (a multiple of 512) */
     src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     src.PlacedFootprint.Footprint.Width = LD_OVL_W;
     src.PlacedFootprint.Footprint.Height = LD_OVL_H;

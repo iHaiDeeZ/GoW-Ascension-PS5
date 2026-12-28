@@ -318,6 +318,7 @@ static void dsp_bind_quiet_init(void)
     s_bind_quiet[0x1830 >> 2] = s_bind_quiet[0x1834 >> 2] = s_bind_quiet[0x183C >> 2] = 2;   /* CULL_FACE, FRONT_FACE, CULL_FACE_ENABLE */
     s_bind_quiet[0x0A68 >> 2] = s_bind_quiet[0x0A78 >> 2] = s_bind_quiet[0x0A7C >> 2] = 2;   /* POLY_OFFSET_FILL_ENABLE, its slope and bias */
 }
+/* v01.09: 0x1714, the vertex cache's invalidation, is the number of a kept mesh's instance (ps3emu/ld_mesh.h): no state */
 void rsx_dispatch_bind_quiet(u32 lo, u32 hi)
 {
     for (u32 m = lo & ~3u; m <= hi && (m >> 2) < RSX_DSP_NUM_REGS; m += 4) s_bind_quiet[m >> 2] = 1;
@@ -336,6 +337,7 @@ void rsx_dispatch_pso_epoch_enable(void)
     s_pso_quiet[0x1E9C >> 2] = 1;                       /* program upload slot */
     for (u32 m = 0x1EFC; m < 0x1F80; m += 4) s_pso_quiet[m >> 2] = 1;   /* constant upload slot + window */
     for (u32 m = 0x1680; m < 0x16C0; m += 4) s_pso_quiet[m >> 2] = 1;   /* vertex array offsets */
+    s_pso_quiet[0x1714 >> 2] = 1; if (!s_bind_quiet[0x1714 >> 2]) s_bind_quiet[0x1714 >> 2] = 1;   /* VTX_CACHE_INVALIDATE (ps3emu/ld_mesh.h) */
     s_pso_quiet[0x1738 >> 2] = 1;                       /* VERTEX_DATA_BASE_OFFSET */
     s_pso_quiet[0x173C >> 2] = 1;                       /* VERTEX_DATA_BASE_INDEX */
     s_pso_quiet[0x17C8 >> 2] = 1;                       /* CLEAR_REPORT_VALUE */

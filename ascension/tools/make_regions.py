@@ -21,6 +21,9 @@ REGIONS = {   # header: (module, spu_region.py's arguments; @JT: the table of 99
         "--direct D618=3,4,5,6,7 --direct DCB0=3,4 --direct CC98=3,4,5,6,7 --direct 9A60=3,4,5,6,7 --idirect 4554,4594,461C,467C,4A4C,4F7C,53A4=3,4,5,6 "
         "--idirect 887C,8844,86B4,993C,98EC,984C,9974,98B4,B00C=3,4 --idirect D1E0=3,4,5,6 --idirect 5D8C=3,4,5,6,7,8,9,10,79 --idirect D124=3,4 "
         "--insert C340:AF38=EDGE_IDX_OUT(ls,r3_1,r83,spu_xw(r4)); "   # LD_IDX_NOTE (edge_rgn.h)
+        "--insert 51D0:DBF8=if(EDGE_MESH_STAGE(ctx,ls,r1_1,r81,r82,r83,r85,r86,r92,r96,r97,r98,r99,r100))return; --insert 51D0:67C0=EDGE_MESH_IDX(ctx,r81); "   # GOWA_EDGE_MESH
+        "--insert 9080:BB38=if(!EDGE_MESH_OUT(ctx,ls,r1_1)) --insert 9080:C628=if(!EDGE_MESH_HIT(ctx)) --insert 9080:C340=if(!EDGE_MESH_HIT(ctx)) "
+        "--insert 9080:D158=if(!EDGE_MESH_HIT(ctx)) --insert 9080:C490=if(!EDGE_MESH_HIT(ctx)) --insert C490:AF38=EDGE_MESH_VTX(ctx,r3_2,spu_xw(r80)); "
         "--idirect DBF4=3,4,5,6,7 --test-putback --tail 8694=B028 --entry 51D0=edge_gpu_nt_51d0 --entry 9080=edge_gpu_nt_9080"),
     "gj_ops_gen.h": ("jobmod_759dedc8269b_e9DA8", "5BA0,5C08,6300,60A8,5DB8,5ED8,63F8,6628,6DC0,7000,AC80,AE90,5AC0,7540,7840,96B0,9838,9AD8,C948,BB00,"
         "BE20,BBE0,BCD8,C560,B240,9F80,4980,DBD8,7F18,6B18,CE28,7240 gj --lqa --consts DF00-E850 --args 3,4 --left 3F800000 --batch --out ''"),

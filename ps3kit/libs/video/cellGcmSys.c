@@ -605,14 +605,14 @@ static u32 s_gcm_extra_io_size;
 u32 gcm_map_extra(u32 ea, u32 size)
 {
     size = (size + 0xFFFFFu) & ~0xFFFFFu;
-    if (s_gcm_extra_io_size || !size || size > 0x01000000u || (ea & 0xFFFFFu)) return 0xFFFFFFFFu;
+    if (s_gcm_extra_io_size || !size || size > 0x0FF00000u || (ea & 0xFFFFFu)) return 0xFFFFFFFFu;   /* (v01.09: up to the end of the 29 bits of an offset) */
     IoMapping* m = find_free_mapping();
     if (!m) return 0xFFFFFFFFu;
     m->ea = ea; m->io = GCM_EXTRA_IO_BASE; m->size = size; m->active = 1;
     s_io_mapping_count++;
     populate_offset_table(ea, GCM_EXTRA_IO_BASE, size);
     s_gcm_extra_io_size = size;
-    printf("[cellGcmSys] extra IO mapping (EDGE6): ea=0x%08X io=0x%08X size=0x%X\n", ea, GCM_EXTRA_IO_BASE, size);
+    printf("[cellGcmSys] extra IO mapping: ea=0x%08X io=0x%08X size=0x%X\n", ea, GCM_EXTRA_IO_BASE, size);
     return GCM_EXTRA_IO_BASE;
 }
 
@@ -2048,8 +2048,12 @@ int cellGcm_park_notice_wait(double max_us)
     }
 }
 
+/* v01.09: a PUT that filled a hole of a stream (bit 31 of size) is no start of one: not in the table of blocks, whose two lines every SPU thread
+ * then wrote at each EDGE job. GCM_HOLE_NOTE=1: there too, as before. */
+static int s_hole_note = -1;
 void gcm_note_spu_put(u32 ea, u32 size)
 {
+    const u32 hole = size & 0x80000000u; size &= 0x7FFFFFFFu;
     /* GCM_PARK_HOLD_US: a PUT of this run into the 64 KB after a park it
      * rewrote, i.e. more of that segment written after the rewrite. */
     if (__builtin_expect(s_pkh_tail_ever && s_pk_stats > 0, 0)) {   /* (a counter only; an emulated-TLS read a PUT) */
@@ -2079,6 +2083,10 @@ void gcm_note_spu_put(u32 ea, u32 size)
           }
       } }
     if (!size || size > 0x40000u) return;
+    if (hole) {
+        if (__builtin_expect(s_hole_note < 0, 0)) { const char* e = getenv("GCM_HOLE_NOTE"); s_hole_note = e && *e == '1'; }
+        if (!s_hole_note) return;
+    }
     u32 room = 0;
     u32 io = gcm_ea2io_range(ea, &room);
     if (io == 0xFFFFFFFFu || size > room) return;   /* not in RSX-visible memory */

@@ -13,7 +13,9 @@
 // have packed the transformed vectors and the walker read them. EGL_FLAG_BIN alone (bit 31): S from the normal in a4
 // (at its bucket's middle) and the tangent in a7, as the second shader. Neither: a7 is S.
 // A segment (32 bytes in etab): x its offset in the ring, y its vertexes, z the stride, w the slots of a0 a7 a8 a14
-// a15 a4 a5 four bits each (15: none), then the record's offset in etab.
+// a15 a4 a5 four bits each (15: none), then the record's offset in etab, then (v01.09) how much further on than x the
+// vertexes to read are (0; a kept mesh's: behind the ring), then where the positions are (a float4 a vertex, one after
+// the other; 0: in the vertexes). A record's offset of all ones: no lights, only copied with those positions.
 ByteAddressBuffer vsrc : register(t0);
 ByteAddressBuffer etab : register(t1);
 RWByteAddressBuffer vdst : register(u0);
@@ -133,7 +135,8 @@ void main(uint3 gid : SV_GroupID, uint ti : SV_GroupIndex)
     uint e = (seg_first + gid.x) * 32u;
     uint4 s0 = etab.Load4(e);
     uint rec = etab.Load(e + 16u);
-    if (ti == 0u) gH = etab.Load4(rec);
+    bool lights = rec != 0xFFFFFFFFu;
+    if (ti == 0u) gH = lights ? etab.Load4(rec) : uint4(0u, 0u, 0u, 0u);
     GroupMemoryBarrierWithGroupSync();
     uint n01 = min(gH.x + gH.y, 64u);
     uint nall = min(gH.x + gH.y + gH.z, 64u);
@@ -150,6 +153,8 @@ void main(uint3 gid : SV_GroupID, uint ti : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
     uint vb = s0.x, nv = s0.y, st = s0.z, sl = s0.w;
+    uint from = etab.Load(e + 20u);
+    uint mv = etab.Load(e + 24u);
     uint o0 = (sl & 15u) * 16u, o7 = ((sl >> 4) & 15u) * 16u;
     uint s8 = (sl >> 8) & 15u, s14 = (sl >> 12) & 15u, s15 = (sl >> 16) & 15u, s4 = (sl >> 20) & 15u;
     uint s5 = (sl >> 24) & 15u;
@@ -159,12 +164,13 @@ void main(uint3 gid : SV_GroupID, uint ti : SV_GroupIndex)
     float base = (gH.w & 0x100u) != 0u ? 0.5 : 0.0;
     [loop] for (uint v = ti; v < nv; v += 64u) {
         uint b = vb + v * st;
-        float3 V = asfloat(vsrc.Load3(b + o0));
-        float3 S = asfloat(vsrc.Load3(b + o7));
+        uint q = b + from;
+        float3 V = asfloat(vsrc.Load3(mv != 0u ? mv + v * 16u : q + o0));
+        float3 S = asfloat(vsrc.Load3(q + o7));
         float4 N4 = float4(0.0, 0.0, 0.0, 0.0);
         float3 T5 = float3(0.0, 0.0, 0.0);
         if (nt) {
-            float4 N = nt_xf(i16n_mid(asfloat(vsrc.Load4(b + s4 * 16u))));
+            float4 N = nt_xf(i16n_mid(asfloat(vsrc.Load4(q + s4 * 16u))));
             float4 T = nt_xf(float4(S, 0.0));
             if ((gNorm & 1u) != 0u) N = nt_norm(N);
             if ((gNorm & 2u) != 0u) T = nt_norm(T);
@@ -172,9 +178,11 @@ void main(uint3 gid : SV_GroupID, uint ti : SV_GroupIndex)
             N4 = float4(i16n_read(N.x), i16n_read(N.y), i16n_read(N.z), i16n_read(N.w));
             T5 = cmp_read(T.xyz);
         } else if (bin) {
-            S = bin_s(i16n_mid(asfloat(vsrc.Load4(b + s4 * 16u))), S);
+            S = bin_s(i16n_mid(asfloat(vsrc.Load4(q + s4 * 16u))), S);
         }
-        [loop] for (uint k = 0u; k < nw; k++) vdst.Store4(b + k * 16u, vsrc.Load4(b + k * 16u));
+        [loop] for (uint k = 0u; k < nw; k++) vdst.Store4(b + k * 16u, vsrc.Load4(q + k * 16u));
+        if (mv != 0u) vdst.Store4(b + o0, asuint(float4(V, 1.0)));
+        if (!lights) continue;
         float3 A = float3(0.0, 0.0, 0.0);
         float3 L;
         float WS = EPS;

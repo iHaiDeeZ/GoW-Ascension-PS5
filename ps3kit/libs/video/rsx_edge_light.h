@@ -27,6 +27,7 @@
 volatile int g_ld_eg_want;                                                    /* GOWA_EDGE_GPU != 0 */
 volatile int g_ld_eg_ready;                                                   /* the pass is there */
 int (*volatile g_ld_eg_lookup)(const unsigned char* v0, void* out, unsigned cap);   /* the record of a marked vertex 0 */
+int (*volatile g_ld_eg_lookup_at)(uint32_t rec16, uint32_t gen, void* out, unsigned cap);   /* v01.09: the record a kept mesh's instance names (rsx_mesh.h) */
 volatile int g_ld_eg_diag;   /* GOWA_EDGE_GPU_DIAG / lab "egpu diag": [egpu-diag] lines left for refused draws */
 /* v00.36, GOWA_EDGE_GPU_BIN (the binormal stage too): a record with EGL_FLAG_BIN (bit 31 of its flags) has the tangent
  * in id 27 and needs the second shader (rsx_edge_light_bin_hlsl.h: S from the normal in slot 4 and that tangent, then
@@ -69,6 +70,7 @@ static struct {
     u64 alloc_fence[EG_NALLOC];
     u32 alloc_next;
     u32 seg_at, seg_sent, seg_end, rec_at, rec_end;   /* this half's cursors (bytes from the buffer's start) */
+    u32 mv;                                      /* v01.09: the next segment's positions are placed ones, there in the vertex buffer (0: its vertexes') */
     int cur; u32 cur_off, cur_epoch;             /* the draw being recorded is lit: its vertex-ring offset, epoch */
     u8 last_key[30]; u32 last_rec, last_epoch;   /* the last record copied: vertex 0's position and mark */
     u32 seg_last, seg_last_off, seg_last_epoch;  /* the last segment written: where, its ring offset, epoch */
@@ -306,6 +308,7 @@ static void ld_eg_diag_unmarked(const u8* v0, const rsx_vertex_layout_plan* L, u
 
 /* After the draw's vertexes are in the vertex ring (at g.vb_used, vb_bytes of them; L the converted layout): a draw
  * of a job that skipped its lighting becomes a segment and is drawn from the lit buffer. */
+static int ld_eg_segment(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_bytes, const u8* v0, const ld_mesh_hdr* mh, const ld_mesh_inst* mi, u32 from);
 static void ld_eg_note_draw(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_bytes)
 {
     s_eg.cur = 0;
@@ -335,6 +338,34 @@ static void ld_eg_note_draw(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_
         if (g_ld_eg_diag > 0) ld_eg_diag_unmarked(v0, L, stride, vb_bytes);
         return;
     }
+    /* v01.09: a kept mesh's vertexes carry the mark of the job that made them: its instance says which record (rsx_mesh.h) */
+    ld_mesh_inst mi; const ld_mesh_hdr* const mh = ld_mesh_cur(&mi);
+    ld_eg_segment(L, stride, vb_bytes, v0, mh, &mi, 0);
+}
+static void ld_eg_put(const u32 seg[8], int again)
+{
+    const u32 at = again ? s_eg.seg_last : s_eg.seg_at;
+    memcpy(s_eg.up_map + at, seg, 32);
+    if (!again) s_eg.seg_at += 32u;
+    s_eg.seg_last = at;
+    s_eg.seg_last_off = g.vb_used;
+    s_eg.seg_last_epoch = g_ld_ring_epoch;
+    s_eg.cur = 1;
+    s_eg.cur_off = g.vb_used;
+    s_eg.cur_epoch = g_ld_ring_epoch;
+}
+/* v01.09: a segment without lights: a kept mesh's vertexes (`from` behind this place, as below) copied with the positions at s_eg.mv. The caller has
+ * looked for room. */
+static void ld_eg_move(const rsx_vertex_layout_plan* L, u32 stride, u32 nv, u32 from)
+{
+    const int again = s_eg.seg_at > s_eg.seg_sent && s_eg.seg_last == s_eg.seg_at - 32u && s_eg.seg_last_off == g.vb_used && s_eg.seg_last_epoch == g_ld_ring_epoch;
+    const u32 seg[8] = { g.vb_used, nv, stride, (u32)L->slot_by_attr[0] | 0x0FFFFFF0u, 0xFFFFFFFFu, from, s_eg.mv, 0 };
+    ld_eg_put(seg, again);
+}
+/* The draw's segment (its lit copy goes to g.vb_used). mh: a kept mesh's, mi its instance; from: how far behind that place its vertexes are
+ * read (0: there; else rsx_mesh_pool.h, only with the third shader). */
+static int ld_eg_segment(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_bytes, const u8* v0, const ld_mesh_hdr* mh, const ld_mesh_inst* mi, u32 from)
+{
     s_eg.marked++; s_eg.w_marked++;
     const int s0 = L->slot_by_attr[0], s7 = L->slot_by_attr[7];
     const int s8 = L->slot_by_attr[8], s14 = L->slot_by_attr[14], s15 = L->slot_by_attr[15];
@@ -342,35 +373,38 @@ static void ld_eg_note_draw(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_
     if (s0 < 0 || s7 < 0 || L->count > 15u || stride != (u32)L->count * 16u || (u64)nv * stride != vb_bytes ||
         (g.vb_used & 3u)) {
         s_eg.noinput++;   /* no binormal to start from (the vertex program reads no id 27) */
-        return;
+        return 0;
     }
     /* the last segment is at this ring offset and not submitted yet: its draw was dropped after its upload (the
      * cursor did not move) and these vertexes are in its place; two segments over one place would race */
     const int again = s_eg.seg_at > s_eg.seg_sent && s_eg.seg_last == s_eg.seg_at - 32u &&
                       s_eg.seg_last_off == g.vb_used && s_eg.seg_last_epoch == g_ld_ring_epoch;
-    if (!again && s_eg.seg_at + 32u > s_eg.seg_end) { s_eg.noroom++; return; }
+    if (!again && s_eg.seg_at + 32u > s_eg.seg_end) { s_eg.noroom++; return 0; }
+    u8 mkey[30];                                 /* what the job's draws have in common */
+    if (mh) { memset(mkey, 0xEE, sizeof mkey); memcpy(mkey, (const void*)&mi->tag, 4); } else { memcpy(mkey, v0, 12); memcpy(mkey + 12, v0 + 36, 18); }
     u32 rec;
     int bin;                                     /* v00.36: the record has the tangent in id 27 (EG_FLAG_BIN) */
     int nt;                                      /* edge-gpu3: ...untransformed, and the normal too (EG_FLAG_NT) */
     const int s4 = L->slot_by_attr[4];           /* (its S is made from the normal: the I16N in slot 4) */
     const int s5 = L->slot_by_attr[5];           /* (edge-gpu3: the tangent's X11Y11Z10, written by the third shader) */
-    if (s_eg.last_epoch == g_ld_ring_epoch && !memcmp(s_eg.last_key, v0, 12) && !memcmp(s_eg.last_key + 12, v0 + 36, 18)) {
+    if (s_eg.last_epoch == g_ld_ring_epoch && !memcmp(s_eg.last_key, mkey, 30)) {
         rec = s_eg.last_rec;   /* the job's other draws */
         bin = s_eg.last_bin;
         nt = s_eg.last_nt;
-        if (bin && s4 < 0) { s_eg.noinput++; s_eg.bin_nonormal++; if (nt) s_eg.nt_nonormal++; return; }
+        if (bin && s4 < 0) { s_eg.noinput++; s_eg.bin_nonormal++; if (nt) s_eg.nt_nonormal++; return 0; }
     } else {
-        if (s_eg.rec_at + EG_REC_MAX > s_eg.rec_end) { s_eg.noroom++; return; }
+        if (s_eg.rec_at + EG_REC_MAX > s_eg.rec_end) { s_eg.noroom++; return 0; }
         int (*look)(const unsigned char*, void*, unsigned) = g_ld_eg_lookup;
-        const int n = look ? look(v0, s_eg.up_map + s_eg.rec_at, EG_REC_MAX) : 0;
+        int (*look_at)(uint32_t, uint32_t, void*, unsigned) = g_ld_eg_lookup_at;
+        const int n = mh ? (look_at ? look_at(mi->rec16, mi->gen, s_eg.up_map + s_eg.rec_at, EG_REC_MAX) : 0) : look ? look(v0, s_eg.up_map + s_eg.rec_at, EG_REC_MAX) : 0;
         if (n < 16) {   /* a record written over, a mark that is not this job's: drawn as it is */
             s_eg.refused++;
-            if (g_ld_eg_diag > 0) {
+            if (g_ld_eg_diag > 0 && v0) {
                 g_ld_eg_diag--;
                 s_eg.diag_seen = g_ld_eg_diag;
                 ld_eg_diag_draw("refused", v0, L, stride, vb_bytes);
             }
-            return;
+            return 0;
         }
         u32 fl;
         memcpy(&fl, s_eg.up_map + s_eg.rec_at + 12u, 4);
@@ -379,13 +413,12 @@ static void ld_eg_note_draw(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_
         if (bin && (s4 < 0 || s_eg.bin_state <= 0)) {   /* no normal to make S from: drawn as it is (not expected) */
             s_eg.noinput++; s_eg.bin_nonormal++;
             if (nt) s_eg.nt_nonormal++;
-            return;
+            return 0;
         }
-        if (nt && s_eg.nt_state <= 0) { s_eg.noinput++; s_eg.nt_nonormal++; return; }   /* (the title waits for it) */
+        if (nt && s_eg.nt_state <= 0) { s_eg.noinput++; s_eg.nt_nonormal++; return 0; }   /* (the title waits for it) */
         rec = s_eg.rec_at;
         s_eg.rec_at += ((u32)n + 15u) & ~15u;
-        memcpy(s_eg.last_key, v0, 12);
-        memcpy(s_eg.last_key + 12, v0 + 36, 18);
+        memcpy(s_eg.last_key, mkey, 30);
         s_eg.last_rec = rec;
         s_eg.last_bin = bin;
         s_eg.last_nt = nt;
@@ -402,18 +435,13 @@ static void ld_eg_note_draw(const rsx_vertex_layout_plan* L, u32 stride, u64 vb_
              (s15 < 0 ? 15u : (u32)s15) << 16 | (s4 < 0 ? 15u : (u32)s4) << 20 |   /* (a4: v00.36's shader only) */
              (s5 < 0 ? 15u : (u32)s5) << 24;                                        /* (a5: edge-gpu3's only) */
     seg[4] = rec;
-    seg[5] = seg[6] = seg[7] = 0;
-    const u32 at = again ? s_eg.seg_last : s_eg.seg_at;
-    memcpy(s_eg.up_map + at, seg, sizeof seg);
-    if (!again) s_eg.seg_at += 32u;
-    s_eg.seg_last = at;
-    s_eg.seg_last_off = g.vb_used;
-    s_eg.seg_last_epoch = g_ld_ring_epoch;
-    s_eg.cur = 1;
-    s_eg.cur_off = g.vb_used;
-    s_eg.cur_epoch = g_ld_ring_epoch;
+    seg[5] = from;                               /* (v01.09; the first two shaders do not look at it: 0 for them) */
+    seg[6] = s_eg.mv;                            /* (v01.09, rsx_mesh_pool.h: likewise) */
+    seg[7] = 0;
+    ld_eg_put(seg, again);
     s_eg.draws++; s_eg.w_draws++;
     s_eg.verts += nv; s_eg.w_verts += nv;
+    return 1;
 }
 
 /* The vertex buffer a draw binds (va: the vertex ring's, at g.vb_used): the lit copy for a lit draw. */

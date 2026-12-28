@@ -378,12 +378,14 @@ static void e6_window(int on)
 }
 
 /* GCM's init (cellGcmSys.c), before the title maps anything: the region's IO window, and the hooks. */
+int edge_mesh_commit(uint32_t ea, uint32_t size) { return e6_commit(ea, size); }
+extern void edge_mesh_gcm_init(void);
 static void e6_gcm_init(void)
 {
     if (s_mode >= 0) return;   /* once: a second GCM init keeps the window and the hooks */
     const char* e = getenv("EDGE6");
     s_mode = e && *e && *e != '0';
-    if (!s_mode) return;
+    if (!s_mode) { edge_mesh_gcm_init(); return; }   /* v01.09, GOWA_EDGE_MESH (edge_mesh.c): the one extra IO window is its own */
     s_log = (e = getenv("EDGE6_LOG")) && *e == '1';
     s_dump = (e = getenv("EDGE6_DUMP")) && *e == '1';
     uint32_t mb = (e = getenv("EDGE6_MB")) && atoi(e) > 0 ? (uint32_t)atoi(e) : 16u;
