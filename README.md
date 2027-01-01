@@ -96,7 +96,8 @@ came from hundreds of graphics pipelines that a new view needs at once. Since 01
 about two seconds after the start: the scenes above began about 35 seconds after the start, when 6,100 of 7,000 were ready.
 Whoever is faster than that, or meets something nobody has recorded, still sees a stop. On a console that has never run
 the title, the graphics driver builds each pipeline much more slowly: a view that was reached at once there stood still for
-2.7 seconds. A build without the profile, the shader pack or the list is slower and stops more often.
+2.7 seconds with 01.10. Since 01.12 the driver's pipelines are kept in one file: with empty caches the longest stop in chapter 20 was
+86 ms instead of 804 ms (one start each); where the title has run before there is no difference. A build without the profile, the shader pack or the list is slower and stops more often.
 
 ## Getting started
 
@@ -134,7 +135,7 @@ the title, the graphics driver builds each pipeline much more slowly: a view tha
 3. Build the title folder, `out/ps5/PPSA98200`:
 
    ```bash
-   GOWA_VERSION=01.11 bash scripts/ps5/build-gowa-ps5.sh
+   GOWA_VERSION=01.12 bash scripts/ps5/build-gowa-ps5.sh
    ```
 
 4. Copy your disc's `PS3_GAME` folder to `game/PS3_GAME`, put the European `EBOOT.ELF`
@@ -263,7 +264,8 @@ This port stands on the work of many people. Thank you to all of them.
 
 **The game's port**
 
-- **[BilalReloaded](https://github.com/bc160201983/GoW-Ascension-Recomp)** for the PC port that this one is built on.
+- **[BilalReloaded](https://github.com/bc160201983/GoW-Ascension-Recomp)** for the PC port that this one is built on, and for the quick menu's
+  picture effects and cheats, the one-file pipeline cache and three picture fixes in version 01.12.
 - **[otavix010](https://github.com/otavix010/gow-ascension-pc)** and **[arnaldolima1](https://github.com/arnaldolima1/gow-ascension-pc)**
   for gow-ascension-pc, whose native geometry routines parts of this port adapt.
 - **[rigaz29](https://github.com/rigaz29/Ascension-R)**, [ESp3cter](https://github.com/ESp3cter) and [Xarishark](https://github.com/Xarishark) for Ascension-R and its native SPU routines.
