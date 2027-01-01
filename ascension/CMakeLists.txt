@@ -361,6 +361,9 @@ add_executable(${PROJECT_NAME}
     # PPU_VRAM_GUARD: the VRAM manager's copy/move argument check
     # (tools/vram_guard_patch.py hooks the two lifted functions into it).
     "${CMAKE_CURRENT_SOURCE_DIR}/host/ascension_vram_guard.cpp"
+    # PS3_LEVEL_GUARD: a floor under Kratos while the story swaps levels
+    # (tools/levelorder_patch.py hooks the lifted functions into it).
+    "${CMAKE_CURRENT_SOURCE_DIR}/host/ascension_levelorder.cpp"
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}

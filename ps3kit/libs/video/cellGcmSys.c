@@ -3497,6 +3497,17 @@ __attribute__((noinline)) static void gcm_fifo_batch_verify_packet(u32 type, u32
                 s_fifo_getoff, method, count, type, bad, 10);
 }
 
+#include "rsx_twin.inc"   /* EDGE_TWIN: a character's second copy, left out by its counts */
+/* EDGE_TWIN in the walker, at a ZPASS report's word: its number goes with its queries; and once it is written. */
+static inline void gcm_twin_method(u32 m, u32 v)
+{
+    extern void rsx_live_draw_twin_tag(u32 seq);
+    if (m != 0x1800u || !gcm_twin_want()) return;
+    const u32 rea = (v >> 24) == 1u && !(v & 15u) && (s_report_dma == 0xFEED0001u || s_report_dma == 0xBAD68000u) ?
+                    gcm_io2ea(v & 0xFFFFFFu) : 0u;
+    rsx_live_draw_twin_tag(rea ? tw_walk(rea) : 0u);
+}
+static inline void gcm_twin_report(u32 rtype, u32 rea) { if (rtype == 1u && gcm_twin_want()) tw_written(rea); }
 #include "gcm_walk_fast.h"   /* W2_FRUN's setup, GCM_REPORT_FAST */
 
 #if defined(__PROSPERO__)
@@ -4258,6 +4269,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                   if (live < 0) live = rsx_live_draw_enabled();
                   g_gcm_method_ea = dea;   /* where this argument came from (LD_TEXOFF_DBG) */
                   if (live) {
+                      if (m == 0x1800u && subch == 0) gcm_twin_method(m, vm_read32(dea));   /* EDGE_TWIN */
                       if (s_mhash_on > 0) gcm_mhash((subch << 13) | m, vm_read32(dea));
                       rsx_live_draw_method((subch << 13) | m, vm_read32(dea));
                   } }
@@ -4411,6 +4423,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                                 vm_write32(rea + 4u, (u32)ts);
                                 if (wv) vm_write32(rea + 8u, val);
                                 vm_write32(rea + 12u, 0u);
+                                gcm_twin_report(rtype, rea);   /* EDGE_TWIN */
                                 if (s_rd_on > 0) gcm_rd_write(rea);
                                 if (__builtin_expect(g_gcm_report_fast == 2, 0)) gcm_report_check(v, rea, ts, wv, val);
                             } else { static int un = 0; if (un < 4 && ++un) printf("[GET_REPORT] main-memory offset 0x%X is not IO-mapped%c", off, 10); }

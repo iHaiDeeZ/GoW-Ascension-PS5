@@ -6,18 +6,13 @@
 #     mesh [seed] [rounds]: GOWA_EDGE_MESH's kept meshes against the job without (test_mesh.h); move: the same with another matrix in every frame (GOWA_EDGE_MOVE)
 #     states | time | turn [entry] [rounds] | fuzz [seed] [rounds] [entry] | irq [seed] [rounds] | copy [rounds] | idx [seed] [rounds]
 # The module's spu_recomp.c must have its hooks (tools/edge_hooks.py apply). REGEN=1 first makes ../edge_rgn_gen.h again
-# (from cap_128.bin, any state with the module in it) and compares.
+# (tools/make_regions.py --check, with its options) and compares.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; ASC="$(cd "$HERE/../../../.." && pwd)"; KIT="$(cd "$ASC/../ps3kit" && pwd)"
 OUT="${OUT:-${TMPDIR:-/tmp}/gowa-edge-rgn}"; mkdir -p "$OUT"; CC="${CC:-clang-22}"
 CAP="${CAP:-$HOME/gowa-build/agents/w101/cap}"; ELF="${ELF:-$HOME/gowa-build/work/pristine/EBOOT.ELF}"
 if [ -n "${REGEN:-}" ]; then
-  python3 "$ASC/tools/spu_region.py" "$CAP/cap_128.bin" 44E0 ergn --consts F790-FA00 --lift jobmod_7868e9b847d1_e6D98_spu_func_ \
-    --direct E550=3,4,5,6 --direct A880=3,4,86,87,92 --direct 73E0=3,4,5,6,7,8,9,10,11,12,13,14 --direct F538=3,4,5,6,81,84,86,89 \
-    --direct BBC8=3,4 --direct D618=3,4,5,6,7 --direct DCB0=3,4 --direct CC98=3,4,5,6,7 --direct 9A60=3,4,5,6,7 \
-    --idirect 4554,4594,461C,467C,4A4C,4F7C,53A4=3,4,5,6 --idirect 887C,8844,86B4,993C,98EC,984C,9974,98B4,B00C=3,4 --idirect D1E0=3,4,5,6 \
-    --idirect 5D8C=3,4,5,6,7,8,9,10,79 --idirect D124=3,4 --idirect DBF4=3,4,5,6,7 --test-putback --insert 'C340:AF38=EDGE_IDX_OUT(ls,r3_1,r83,spu_xw(r4));' \
-    --tail 8694=B028 --entry 51D0=edge_gpu_nt_51d0 --entry 9080=edge_gpu_nt_9080 | cmp - "$HERE/../edge_rgn_gen.h"
+  python3 "$ASC/tools/make_regions.py" "$ELF" --check edge_rgn_gen.h
   echo "the generated header comes out the same"
 fi
 BASE=(-std=gnu17 -march=x86-64-v3 -msse4.1 -mfma -ffp-contract=off -frounding-math -w -fno-strict-aliasing -g -D_GNU_SOURCE -DPS3RECOMP_NO_SDL
