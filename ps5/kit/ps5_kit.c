@@ -604,6 +604,7 @@ void ps4_heap_trim(void) {
 #endif
 }
 
+void ps5_heap_lock_counts(unsigned long long* sleeps, double* longest_ms);   // ps5_heaplock.c
 void ps4rt_heap_report(char* out, size_t size) {
     struct ps5_heap_stats s;
     ps5_heap_stats(&s);
@@ -615,6 +616,9 @@ void ps4rt_heap_report(char* out, size_t size) {
     snprintf(out, size, "heap %zu MiB mapped (peak %zu, %u segments, %u arenas, %llu to libc)",
              s.mapped_bytes >> 20, s.peak_bytes >> 20, s.segments, s.arenas, s.libc_fallbacks);
 #endif
+    unsigned long long sleeps; double longest; ps5_heap_lock_counts(&sleeps, &longest);
+    const size_t n = strlen(out);
+    if (sleeps && n < size) snprintf(out + n, size - n, ", its lock slept for %llu times, longest wait %.1f ms", sleeps, longest);
 }
 
 // --- What the PS4 has and the PS5 build does not -------------------------------------------------

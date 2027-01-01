@@ -74,12 +74,15 @@ function(gowa_ps5_title target)
         "${GOWA_PS5_DIR}/kit/ps5_gpumem.c"
         "${GOWA_PS5_DIR}/kit/ps5_trophies.c"
         "${GOWA_PS5_DIR}/kit/ps5_pipecache.c"
+        "${GOWA_PS5_DIR}/kit/ps5_heaplock.c"
         "${GOWA_PS5_DIR}/gpu/ps5_d3d12.c"
         "${PS4_KIT_DIR}/gpu/ps4_d3dcompile.c")
     target_include_directories(${target} PRIVATE "${PS4_KIT_DIR}/runtime" "${PS4_KIT_DIR}/gpu")
     set_source_files_properties("${GOWA_PS5_DIR}/gpu/ps5_d3d12.c" "${PS4_KIT_DIR}/gpu/ps4_d3dcompile.c" PROPERTIES
         INCLUDE_DIRECTORIES "${PS5_VKD3D_SRC}/include;${PS5_RADV_DIR}/include;${PS4_KIT_DIR}/gpu/include/d3d;${PS4_KIT_DIR}/gpu;${GOWA_PS5_DIR}/gpu"
         COMPILE_OPTIONS "-std=gnu11")
+    # the linker meets its only caller in a plain object file (ps5-link.sh): no LTO here
+    set_source_files_properties("${GOWA_PS5_DIR}/kit/ps5_heaplock.c" PROPERTIES COMPILE_OPTIONS "-std=gnu11;-fno-lto")
     set_source_files_properties("${GOWA_PS5_DIR}/kit/ps5_kit.c" "${GOWA_PS5_DIR}/kit/ps5_kobj.c" "${GOWA_PS5_DIR}/kit/ps5_gpumem.c" "${GOWA_PS5_DIR}/kit/ps5_trophies.c" "${GOWA_PS5_DIR}/kit/ps5_pipecache.c" PROPERTIES COMPILE_OPTIONS "-std=gnu11")
     # AMD FSR 3 frame generation (ps5/gpu/ps5_fg.cpp, PS5_FSR3_FG): AMD FidelityFX SDK 2.4.0's frame interpolation,
     # optical flow, FSR 3 upscaler and Vulkan backend from the game's tree (MIT; licenses/FidelityFX-MIT.md), their shaders

@@ -95,13 +95,24 @@ if [ "$order_file" != 0 ] && [ -f "$order_file" ]; then
 fi
 # --no-dependent-libraries: the Windows renderer's #pragma comment(lib, "d3d12.lib") and the like (ps4-kit's
 # PS4 link drops them the same way)
+# The title heap's lock (v01.12, kit/ps5_heaplock.c): the allocator's own object, its sched_yield sent to ps5_heap_yield. It is linked by name, so
+# the one in the library stays out.
+heap_lock=()
+if "$SDK/bin/prospero-ar" t "$SDK/target/lib/libps5platform.a" | grep -x mspace.o > /dev/null; then
+    (cd "$WORK/obj" && rm -f mspace.o heap_lock.o && "$SDK/bin/prospero-ar" x "$SDK/target/lib/libps5platform.a" mspace.o &&
+        "$SDK/bin/prospero-objcopy" --redefine-sym sched_yield=ps5_heap_yield mspace.o heap_lock.o)
+    heap_lock=("$WORK/obj/heap_lock.o")
+else
+    echo "NOTE: no mspace.o in libps5platform.a: the heap's lock is the library's own (kit/ps5_heaplock.c)" >&2
+fi
+
 "${lld[@]}" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     ${order[@]+"${order[@]}"} \
     --no-dependent-libraries \
     --version-script "$V/tooling/native/app-symbols.map" --exclude-libs=ALL \
     -e _start -o "$OUT" \
     "${flags[@]}" \
-    "$WORK/obj/app_crt.o" "$WORK/obj/app_cpp_runtime.o" "${objs[@]}" \
+    "$WORK/obj/app_crt.o" "$WORK/obj/app_cpp_runtime.o" "${objs[@]}" ${heap_lock[@]+"${heap_lock[@]}"} \
     --start-group "${libs[@]}" --end-group \
     "$WORK/stubs/libSceAgc.so" "$WORK/stubs/libSceAgcDriver.so" \
     "${radv_link_inputs[@]}" \

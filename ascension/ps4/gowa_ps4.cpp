@@ -60,6 +60,7 @@ extern "C" void (*g_np_trophy_state_hook)(int, const char*, const unsigned char*
 extern "C" void ps5_trophies_state(int count, const char* grade, const unsigned char* hidden, const unsigned long long* unix_time);   // ps5/kit/ps5_trophies.c (v01.03)
 extern "C" size_t ps5_kit_kobj_free(void);                      // ps5/kit/ps5_kobj.c (v01.02): the thread library's pool
 extern "C" void ps5_kit_kobj_start(void);
+extern "C" void ps5_heap_lock_start(void);                      // ps5/kit/ps5_heaplock.c: how the heap's lock waits (v01.12)
 extern "C" void ps5_kit_kobj_report(char* out, size_t size);
 extern "C" void ps3_fast_clock_set(int on);                    // ps3kit win32_compat.c: the TSC clock (v00.10)
 extern "C" void ps5_kit_pin(const char* prefix, uint64_t mask, char* out, size_t size);   // the lab's "pin"
@@ -284,6 +285,9 @@ __attribute__((constructor(200))) void gowa_early() {
     make_dir(dpath("hdd1"));
     open_log();
     load_env_file(dpath("env.txt"));
+#if defined(__PROSPERO__)
+    ps5_heap_lock_start();   // PS5_HEAP_LOCK, PS5_TEST_HEAP_LOCK
+#endif
 #if defined(__PROSPERO__)
     if (const char* fc = getenv("PS5_FAST_CLOCK")) ps3_fast_clock_set(fc[0] != '0');   // env.txt's word on the clock
     ps5_kit_kobj_start();   // GOWA_KOBJ (off)
