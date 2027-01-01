@@ -1809,6 +1809,7 @@ static unsigned long long s_log_dropped, s_log_writes, s_log_slowest_us;
 static pthread_mutex_t s_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_log_cv = PTHREAD_COND_INITIALIZER;
 static int s_log_fd = -1;
+static int s_log_writing;  // the writer has taken bytes that are not in the file yet (under s_log_lock)
 static FILE* s_log_file;   // the stream stdout/stderr point at (the shell's fdopen): what counts as "the log"
 
 int __real_vfprintf(FILE* f, const char* fmt, va_list ap);
@@ -1905,6 +1906,7 @@ static void* log_writer(void* arg) {
         memcpy(chunk, s_log_ring + at, first);
         if (first < n) memcpy(chunk + first, s_log_ring, n - first);
         s_log_tail += n;
+        s_log_writing = n != 0;
         pthread_mutex_unlock(&s_log_lock);
         {   // v00.40: the placement sweep, every second for the first two minutes (the game makes most of its
             // threads while it starts), then every two (a kern.proc.all look, ~1-2 MB)
@@ -1929,9 +1931,26 @@ static void* log_writer(void* arg) {
             const unsigned long long took = mono_us() - t0;
             s_log_writes++;
             if (took > s_log_slowest_us) s_log_slowest_us = took;
+            pthread_mutex_lock(&s_log_lock);
+            s_log_writing = 0;
+            pthread_mutex_unlock(&s_log_lock);
         }
     }
     return NULL;
+}
+
+// What is still in the ring goes into the file before the C library closes it: a title that ended by itself in its first
+// 100 ms left an empty gowa.log, and with it the reason was gone. Half a second at the most.
+static void log_drain(void) {
+    if (s_log_fd < 0) return;
+    for (int i = 0; i < 100; i++) {
+        pthread_mutex_lock(&s_log_lock);
+        const int done = s_log_head == s_log_tail && !s_log_writing;
+        if (!done) pthread_cond_signal(&s_log_cv);
+        pthread_mutex_unlock(&s_log_lock);
+        if (done) return;
+        usleep(5000);
+    }
 }
 
 // The shell's log file (its descriptor stays the kit's; `file` is the stream it gave stdout and stderr).
@@ -1939,7 +1958,33 @@ void ps5_kit_log_open(int fd, FILE* file) {
     s_log_file = file;
     __atomic_store_n(&s_log_fd, fd, __ATOMIC_RELEASE);
     pthread_t th;
-    if (pthread_create(&th, NULL, log_writer, NULL) == 0) pthread_detach(th);
+    if (pthread_create(&th, NULL, log_writer, NULL) == 0) {
+        pthread_detach(th);
+        atexit(log_drain);
+    }
+}
+
+// The title cannot start: the reason as a notification on the screen, in the boot trace and in the log, then the shell is
+// asked to close the title. A PS5 title may not end its own process: _exit, and with it exit() and a return from main, is
+// refused with SIGSYS, and the console then shows a crash with "signal 4" that says nothing about the reason.
+int32_t sceKernelSendNotificationRequest(int32_t device, void* request, size_t size, int32_t blocking);
+int sceSystemServiceLoadExec(const char* path, char* const argv[]);
+__attribute__((noreturn)) void ps5_kit_stop(const char* why) {
+    static struct {   // libkernel's request: the text at byte 45, 3120 bytes in all
+        char head[45];
+        char message[3075];
+    } n;
+    _Static_assert(sizeof n == 3120, "the notification request's size");
+    ps4_boot_tracef("the title stops: %s", why);
+    memset(&n, 0, sizeof n);
+    memset(n.head + 16, 0xff, 4);   // the target: everybody (-1)
+    snprintf(n.message, 1024, "God of War: Ascension cannot start. %s", why);
+    sceKernelSendNotificationRequest(0, &n, sizeof n, 0);
+    log_drain();
+    usleep(500000);
+    sceSystemServiceLoadExec("exit", NULL);
+    for (int i = 0; i < 100; i++) usleep(100000);   // the shell ends the process meanwhile
+    _exit(1);
 }
 
 void ps5_kit_log_report(char* out, size_t size) {
@@ -2433,7 +2478,8 @@ static void tls_selfcheck(void) {
             }
     }
     ps4_boot_tracef("tls: %d cop%s of the probe within 1 MiB below the thread pointer", found, found == 1 ? "y" : "ies");
-    _exit(1);
+    ps5_kit_stop("It was built without GOWA_PS5_EMUTLS=1, and this console puts thread-locals elsewhere. Build it again with "
+                 "the current scripts/ps5/build-gowa-ps5.sh.");
 }
 
 // The console's thread-local layout, read only (v00.12; ps5_tls_probe.c): where lld's code reaches the native

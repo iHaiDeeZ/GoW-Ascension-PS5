@@ -53,6 +53,7 @@ namespace {
 #if defined(__PROSPERO__)
 extern "C" const char* ps5_kit_data_dir(void);
 extern "C" void ps5_kit_cpu_report(char* out, size_t size);   // ps5/kit/ps5_kit.c: getrusage over the last call
+extern "C" [[noreturn]] void ps5_kit_stop(const char* why);   // a start that cannot work: says why, closes the title
 extern "C" void ps5_kit_log_open(int fd, FILE* file);         // ...the asynchronous log (v00.07)
 extern "C" void ps5_kit_log_report(char* out, size_t size);
 extern "C" void (*g_np_trophy_state_hook)(int, const char*, const unsigned char*, const unsigned long long*);   // sceNpTrophy.c
@@ -1957,6 +1958,21 @@ extern "C" const char* ps4_app_startup(void) {
         }
     }
     printf("[ps4] the game is in neither /app0/game nor %s/game (PS3_GAME/USRDIR/EBOOT.ELF)\n", data_dir());
+#if defined(__PROSPERO__)
+    {   // the first thing that is not there, by name
+        static const char* const kSteps[] = {"", "/PS3_GAME", "/PS3_GAME/USRDIR"};
+        char path[256], why[700];
+        for (const char* step : kSteps) {
+            snprintf(path, sizeof path, "%s/game%s", data_dir(), step);
+            if (exists(path)) continue;
+            snprintf(why, sizeof why, "There is no folder %s on the console: send your game's files (README, step 4).", path);
+            ps5_kit_stop(why);
+        }
+        snprintf(why, sizeof why, "EBOOT.ELF is missing in %s: put the European EBOOT.ELF that scripts/setup.sh made there "
+                                  "(README, step 4). EBOOT.BIN is not enough.", path);
+        ps5_kit_stop(why);
+    }
+#endif
     return nullptr;
 }
 

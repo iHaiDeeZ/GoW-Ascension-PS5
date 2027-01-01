@@ -134,7 +134,7 @@ the title, the graphics driver builds each pipeline much more slowly: a view tha
 3. Build the title folder, `out/ps5/PPSA98200`:
 
    ```bash
-   GOWA_VERSION=01.10 bash scripts/ps5/build-gowa-ps5.sh
+   GOWA_VERSION=01.11 bash scripts/ps5/build-gowa-ps5.sh
    ```
 
 4. Copy your disc's `PS3_GAME` folder to `game/PS3_GAME`, put the European `EBOOT.ELF`
@@ -152,6 +152,18 @@ the title, the graphics driver builds each pipeline much more slowly: a view tha
 
 6. Load your jailbreak's kernel patches first, then ShadowMountPlus, and start **God of War: Ascension**
    from the home screen.
+
+**If it does not start**
+
+The reason is in `/data/GOWA/boot-trace.log` on the console, in its last lines.
+
+| What you see | What it is |
+|---|---|
+| `thread-locals are not where the build put them` | The title was built without `GOWA_PS5_EMUTLS=1`. Up to version 01.10 you had to set that yourself, and this page did not say so. Now `build-gowa-ps5.sh` does it. Update, and build again. |
+| `EBOOT.ELF is missing in ...` or `There is no folder ...` | Step 4 is incomplete. The console needs `/data/GOWA/game/PS3_GAME/USRDIR/EBOOT.ELF`, the European one that step 2 made, beside the disc's own `EBOOT.BIN`. |
+| A crash with "signal 4" right at the start, `gowa.log` empty | One of the two above, from a build before 01.11. It is not your firmware. |
+
+If it is something else, please open an issue with `boot-trace.log`, `crash.log` and `logs/gowa.log` from `/data/GOWA`.
 
 > [!NOTE]
 > Checked on 2026-12-26 from a clean copy of this repository: steps 2 and 3 run through, and the translated

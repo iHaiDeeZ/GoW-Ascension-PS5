@@ -22,6 +22,8 @@
 #   GOWA_PS5_HFR=1                   the title declares high-frame-rate output (param.json attribute3 0x80040, as
 #                                    PS5_Vulkan's param-runner-hfr.json): VideoOut runs at 119.88 Hz where the TV takes it
 #                                    at the console's output (FSR 3 frame generation needs it; ps5/gpu/ps5_d3d12.c)
+#   GOWA_PS5_EMUTLS=0                native thread-locals instead of emulated ones. No console is known to lay them out the way
+#                                    this needs (the title then stops at its start and says so), so the default is 1.
 #   GOWA_PS5_SHADERS_EXTRA=<dir>     more d3dcompiler_47 shaders (<dir>/dxbc/*.dxbc) into the title's shader pack
 # Use a build folder of its own for each (GOWA_PS5_BUILD): the instrumented objects are not the optimised ones.
 #
@@ -44,6 +46,7 @@ TITLE=PPSA98200
 LOGS="${GOWA_PS5_LOGS:-$B/logs}"
 OELF="${GOWA_PS5_OELF:-$B/oelf}"
 mkdir -p "$LOGS" "$OELF"
+export GOWA_PS5_EMUTLS="${GOWA_PS5_EMUTLS:-1}"   # ps5-toolchain.cmake and ps5-link.sh read it
 
 build() {
     [ -f "$FF/lib/libavcodec.a" ] || { echo "no PS5 FFmpeg in $FF (scripts/ps5/build-ffmpeg-ps5.sh)" >&2; exit 2; }
@@ -69,6 +72,13 @@ build() {
     [ -n "${GOWA_PPU_IPRA:-}" ] && opt+=(-DASCENSION_PPU_IPRA="$GOWA_PPU_IPRA")
     [ -n "${GOWA_PPU_IPRA_POISON:-}" ] && opt+=(-DASCENSION_PPU_IPRA_POISON="$GOWA_PPU_IPRA_POISON")
     [ -n "${GOWA_PPU_BARE:-}" ] && opt+=(-DASCENSION_PPU_VM_BARE="$GOWA_PPU_BARE")
+    # The flag sits in the folder's cache since its first configure: a folder made with the other kind is configured afresh.
+    local other=-fno-emulated-tls
+    [ "$GOWA_PS5_EMUTLS" = 1 ] || other=-femulated-tls
+    if [ -f "$BUILD/CMakeCache.txt" ] && grep -q -- "CMAKE_C_FLAGS:.* $other" "$BUILD/CMakeCache.txt"; then
+        echo "$BUILD was made with $other: configuring it again, everything is compiled anew"
+        rm -f "$BUILD/CMakeCache.txt"
+    fi
     cmake -S "$SRC" -B "$BUILD" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$PROJ/ps5/cmake/ps5-toolchain.cmake" \
         -DCMAKE_BUILD_TYPE=Release -DGOWA_PS5=ON -DGOWA_PS5_CMAKE="$PROJ/ps5/cmake/ps5.cmake" "${opt[@]}" \
