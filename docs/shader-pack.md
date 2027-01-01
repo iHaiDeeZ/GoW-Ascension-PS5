@@ -28,7 +28,8 @@ Only needed when the text the renderer writes changes (rsx_vp/fp_decompile, fxc_
    `python3 gen_all.py ~/gowa-build/shaderpack-req`; tar the folder to `work/shaderpack/req.tar`.
 2. Windows: `py -3 scripts/ps5/shaderpack-compile.py work/shaderpack/req.tar work/shaderpack/all 6` (~5.5 minutes, d3dcompiler_47).
 3. `py -3 scripts/ps5/shaderpack-pack.py shaders/all.pack shaders/dxbc work/shaderpack/all/dxbc` (~1.5 minutes, reads itself back).
-4. The build copies `shaders/all.pack` by itself. `GOWA_PS5_PACK=0`: only shaders/dxbc, as before.
+   `shaders/dxbc` may be missing; it holds what consoles compiled while playing.
+4. The build copies `shaders/all.pack` by itself (before 01.13 only if there was a `shaders/dxbc` folder too). `GOWA_PS5_PACK=0`: only shaders/dxbc, as before.
 
 ## Reading it
 ps4-kit `gpu/ps4_d3dcompile.c`: on the PS5 a pack up to 400 MiB is read once at the start and held in memory: no shader is read from the

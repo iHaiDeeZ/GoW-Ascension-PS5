@@ -10,6 +10,7 @@ for d in sys.argv[2:]:
             k, chk, at, n = ENT.unpack_from(b, 16 + i * ENT.size)
             if k not in E: E[k] = (chk, b[at:at + n])
         continue
+    if not os.path.isdir(d): print("not there, left out:", d); continue
     for e in os.scandir(d):
         if not e.name.endswith(".dxbc"): continue
         k = int(e.name[:16], 16)

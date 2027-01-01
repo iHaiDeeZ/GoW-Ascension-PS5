@@ -135,7 +135,7 @@ the title, the graphics driver builds each pipeline much more slowly: a view tha
 3. Build the title folder, `out/ps5/PPSA98200`:
 
    ```bash
-   GOWA_VERSION=01.12 bash scripts/ps5/build-gowa-ps5.sh
+   GOWA_VERSION=01.13 bash scripts/ps5/build-gowa-ps5.sh
    ```
 
 4. Copy your disc's `PS3_GAME` folder to `game/PS3_GAME`, put the European `EBOOT.ELF`
@@ -163,13 +163,16 @@ The reason is in `/data/GOWA/boot-trace.log` on the console, in its last lines.
 | `thread-locals are not where the build put them` | The title was built without `GOWA_PS5_EMUTLS=1`. Up to version 01.10 you had to set that yourself, and this page did not say so. Now `build-gowa-ps5.sh` does it. Update, and build again. |
 | `EBOOT.ELF is missing in ...` or `There is no folder ...` | Step 4 is incomplete. The console needs `/data/GOWA/game/PS3_GAME/USRDIR/EBOOT.ELF`, the European one that step 2 made, beside the disc's own `EBOOT.BIN`. |
 | A crash with "signal 4" right at the start, `gowa.log` empty | One of the two above, from a build before 01.11. It is not your firmware. |
+| No picture, and `live-draw init FAILED` in `gowa.log` | A title without a shader pack, from a build before 01.13: one of the renderer's own shaders did not compile on the console, and the whole renderer stayed off. The quick menu is part of it. Update, and build again. |
+| No shadows under anybody | Before 01.13 they were off until you switched them on: quick menu, **Display**, **Dynamic shadows**. The choice is saved, so a console that has it off keeps it off after an update. |
 
 If it is something else, please open an issue with `boot-trace.log`, `crash.log` and `logs/gowa.log` from `/data/GOWA`.
 
 > [!NOTE]
 > Checked on 2026-12-26 from a clean copy of this repository: steps 2 and 3 run through, and the translated
 > code is the same as in the version measured above. `build-radv-gowa.sh` was run again too. Not checked:
-> step 1 as a whole on a fresh machine, and the title from that clean build on the console.
+> step 1 as a whole on a fresh machine, and the title from that clean build on the console. With 01.13 a title was started on the
+> console without a shader pack and with empty caches, as a first build is: the picture and the shadows are there.
 
 **Optional, for speed**
 

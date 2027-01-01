@@ -398,7 +398,12 @@ __attribute__((constructor(200))) void gowa_early() {
     //     the pixels for the GPU and of the render targets' memory; the swap chain scales it to the screen (RCAS
     //     sharpening).
     // PS3_NO_SHADOWS=0 / PS3_RENDER_SCALE=200 in env.txt: as before.
+    // v01.13: on with the PS5, which holds 60 fps with them (until then off here too: no shadows until somebody found the menu's row).
+#if defined(__PROSPERO__)
+    set_default("PS3_NO_SHADOWS", "0");
+#else
     set_default("PS3_NO_SHADOWS", "1");
+#endif
     // v00.46: 2x (2560x1440) on the PS5: the GPU is ~4% busy; corridor 33.7 fps at 1x, 34.4 at 2x (the user found the
     // picture lacking detail). PS3_RENDER_SCALE=100 in env.txt: 1280x720.
     set_default("PS3_RENDER_SCALE", "200");

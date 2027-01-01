@@ -129,14 +129,15 @@ PY
     cp "$V/sce_sys/pic0.dds" "$V/sce_sys/pic1.dds" "$app/sce_sys/"
     cp "$V/runtime/libc.prx" "$app/sce_module/libc.prx"
     # The renderer's shaders as d3dcompiler_47 made them (the PS4 build's pack: the same renderer, the same keys)
-    if ls "$HERE/shaders/dxbc/"*.dxbc > /dev/null 2>&1; then
+    if [ "${GOWA_PS5_PACK:-1}" != 0 ] && [ -f "$HERE/shaders/all.pack" ]; then
+        # v01.02: the whole game's shaders, made once from the archives (docs/shader-pack.md). GOWA_PS5_PACK=0: only
+        # shaders/dxbc, as before. v01.13: also without a shaders/dxbc folder (the pack was left out then, without a word).
         mkdir -p "$app/shaders"
-        if [ "${GOWA_PS5_PACK:-1}" != 0 ] && [ -f "$HERE/shaders/all.pack" ]; then
-            # v01.02: the whole game's shaders, made once from the archives (docs/shader-pack.md). GOWA_PS5_PACK=0: only
-            # shaders/dxbc, as before.
-            cp "$HERE/shaders/all.pack" "$app/shaders/d3dcompile.pack"
-            echo "shader pack: the whole game's ($(($(stat -c %s "$HERE/shaders/all.pack") >> 20)) MiB)"
-        elif [ -n "${GOWA_PS5_SHADERS_EXTRA:-}" ]; then   # the project's shaders and the extra ones, in one pack
+        cp "$HERE/shaders/all.pack" "$app/shaders/d3dcompile.pack"
+        echo "shader pack: the whole game's ($(($(stat -c %s "$HERE/shaders/all.pack") >> 20)) MiB)"
+    elif ls "$HERE/shaders/dxbc/"*.dxbc > /dev/null 2>&1; then
+        mkdir -p "$app/shaders"
+        if [ -n "${GOWA_PS5_SHADERS_EXTRA:-}" ]; then   # the project's shaders and the extra ones, in one pack
             local merged; merged="$(mktemp -d)"
             mkdir -p "$merged/dxbc"
             cp "$HERE/shaders/dxbc/"*.dxbc "$GOWA_PS5_SHADERS_EXTRA/dxbc/"*.dxbc "$merged/dxbc/"
@@ -145,6 +146,8 @@ PY
         else
             python3 "$PS4_KIT/scripts/d3dcompile-helper.py" pack "$HERE/shaders" "$app/shaders/d3dcompile.pack"
         fi
+    else
+        echo "no shader pack: the console compiles each shader when it first meets it (docs/shader-pack.md)"
     fi
     # v01.10: the pipelines to build ahead (scripts/ps5/pso-list.py joins what consoles wrote while playing). Without the
     # two files the console still learns its own. GOWA_PS5_PSO_LIST=0: left out.

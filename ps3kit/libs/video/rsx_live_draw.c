@@ -29103,6 +29103,9 @@ static int make_root_signature(void)
     return SUCCEEDED(hr) ? 0 : -1;
 }
 
+/* v01.13: this one, the depth pack and half2 write without asking for the size of their output. What falls outside is dropped anyway
+ * (D3D12 and Vulkan both), and vkd3d's HLSL compiler has no GetDimensions on a RWTexture2D: a PS5 title without a shader pack
+ * compiled none of the three, and without this one the whole renderer stays off. */
 static int make_depth_snapshot_pipeline(void)
 {
     static const char source[] =
@@ -29110,11 +29113,7 @@ static int make_depth_snapshot_pipeline(void)
         "RWTexture2D<float> depth_destination : register(u0);\n"
         "[numthreads(8, 8, 1)]\n"
         "void main(uint3 id : SV_DispatchThreadID) {\n"
-        "    uint width, height;\n"
-        "    depth_destination.GetDimensions(width, height);\n"
-        "    if (id.x < width && id.y < height)\n"
-        "        depth_destination[id.xy] = "
-        "depth_source.Load(int3(id.xy, 0));\n"
+        "    depth_destination[id.xy] = depth_source.Load(int3(id.xy, 0));\n"
         "}\n";
     ID3DBlob* shader = NULL;
     ID3DBlob* errors = NULL;
@@ -29258,9 +29257,6 @@ static int make_depth_pack_pipeline(void)
         "}\n"
         "[numthreads(8, 8, 1)]\n"
         "void main(uint3 id : SV_DispatchThreadID) {\n"
-        "    uint w, h;\n"
-        "    packed.GetDimensions(w, h);\n"
-        "    if (id.x >= w || id.y >= h) return;\n"
         "    uint d = (uint)round(saturate(depth_source.Load(int3(id.xy, 0))) * 16777215.0);\n"
         "    uint4 s = uint4(d >> 16, (d >> 8) & 255, d & 255, 0);\n"
         "    packed[id.xy] = float4(pick(s, 1), pick(s, 2), pick(s, 3), pick(s, 0)) / 255.0;\n"
@@ -29320,9 +29316,6 @@ static int make_depth_pack_pipeline(void)
         "cbuffer unused_cb : register(b0) { uint unused; };\n"
         "[numthreads(8, 8, 1)]\n"
         "void main(uint3 id : SV_DispatchThreadID) {\n"
-        "    uint w, h;\n"
-        "    halves.GetDimensions(w, h);\n"
-        "    if (id.x >= w || id.y >= h) return;\n"
         "    uint4 b = (uint4)round(saturate(bytes_source.Load(int3(id.xy, 0))) * 255.0);\n"
         "    halves[id.xy] = float2(f16tof32(b.r | (b.g << 8)), f16tof32(b.b | (b.a << 8)));\n"
         "}\n";
