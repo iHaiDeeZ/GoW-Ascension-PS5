@@ -1,8 +1,15 @@
-"""shaderpack-pack.py <out.pack> <folder with *.dxbc> ...: one pack (d3dcompile-helper.py's format) of several folders; an earlier
-folder wins. Checks every file, then reads the pack back."""
+"""shaderpack-pack.py <out.pack> <folder with *.dxbc | earlier pack> ...: one pack (d3dcompile-helper.py's format) of several; an earlier
+one wins. Checks every file, then reads the pack back."""
 import os, struct, sys
 FILE = struct.Struct("<IBBHIIQQ"); ENT = struct.Struct("<QQII"); E = {}; bad = 0
 for d in sys.argv[2:]:
+    if os.path.isfile(d):   # an earlier pack: its shaders
+        b = open(d, "rb").read(); n0 = struct.unpack_from("<I", b, 8)[0]
+        if b[:8] != b"PDXBPAK1": sys.exit(d + " is no shader pack")
+        for i in range(n0):
+            k, chk, at, n = ENT.unpack_from(b, 16 + i * ENT.size)
+            if k not in E: E[k] = (chk, b[at:at + n])
+        continue
     for e in os.scandir(d):
         if not e.name.endswith(".dxbc"): continue
         k = int(e.name[:16], 16)

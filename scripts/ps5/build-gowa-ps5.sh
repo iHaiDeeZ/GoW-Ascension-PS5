@@ -136,6 +136,14 @@ PY
             python3 "$PS4_KIT/scripts/d3dcompile-helper.py" pack "$HERE/shaders" "$app/shaders/d3dcompile.pack"
         fi
     fi
+    # v01.10: the pipelines to build ahead (scripts/ps5/pso-list.py joins what consoles wrote while playing). Without the
+    # two files the console still learns its own. GOWA_PS5_PSO_LIST=0: left out.
+    if [ "${GOWA_PS5_PSO_LIST:-1}" != 0 ] && [ -f "$HERE/shaders/pso_recipes_ship_v1.bin" ] && [ -f "$HERE/shaders/pso_hlsl_ship_v1.bin" ]; then
+        mkdir -p "$app/shaders"
+        cp "$HERE/shaders/pso_recipes_ship_v1.bin" "$HERE/shaders/pso_hlsl_ship_v1.bin" "$app/shaders/"
+        [ ! -f "$HERE/shaders/pso_keys_ship_v1.bin" ] || cp "$HERE/shaders/pso_keys_ship_v1.bin" "$app/shaders/"
+        echo "pipelines to build ahead: $(($(stat -c %s "$HERE/shaders/pso_hlsl_ship_v1.bin") >> 20)) MiB of texts"
+    fi
     # v01.03: the set for the PS5's own trophy list (made from your game by scripts/trophies/trp2ucp.py into work/trophies/out) and
     # the helper that writes it (ps5/trophies). GOWA_PS5_TROPHY_SET=0: left out, the title then never touches that list.
     local tset="$HERE/work/trophies/out/TROPHY.UCP"

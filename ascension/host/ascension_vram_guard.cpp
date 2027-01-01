@@ -652,7 +652,10 @@ extern "C" void ppu_spin_done(int site) { (void)site; }
 
 // GOWA_START_SHORTCUT=<0..125> (tests only, v01.02; unset: nothing happens): New Game starts at one of the title's own
 // developer shortcuts (chapter n = n - 1; the list: DESIGN.md v01.02). Called at the entry of func_001105F8 with its object:
-// +4 game mode, +8 shortcut, both -1 when none is chosen. Once a run. The title autosaves there: use a copied save folder.
+// +4 game mode, +8 shortcut, both -1 when none is chosen. Once a run; the lab's "goto <n>" sets the one of the next New Game (v01.10:
+// a tour of many in one session). The title autosaves there: use a copied save folder.
+static volatile int s_shortcut_next = -1;
+extern "C" void gowa_shortcut_goto(int n) { s_shortcut_next = n >= 0 && n <= 125 ? n : -1; }
 extern "C" volatile int g_ld_game_started;   // rsx_live_draw.c: the title menu's About line ends here
 void gowa_start_shortcut(unsigned obj)
 {
@@ -662,14 +665,16 @@ void gowa_start_shortcut(unsigned obj)
     }
     static int want = -2, calls;
     if (want == -2) { const char* e = getenv("GOWA_START_SHORTCUT"); want = e && *e ? atoi(e) : -1; if (want > 125) want = -1; }
+    static bool done;
+    if (s_shortcut_next >= 0) { want = s_shortcut_next; done = false; calls = 0; }
     if (want < 0) return;
     if (calls++ < 8)
         fprintf(stderr, "[start-shortcut] request object 0x%08X: +0 %d, mode %d, shortcut %d, kind %u\n", obj,
                 (int)vm_read32(obj), (int)vm_read32(obj + 4u), (int)vm_read32(obj + 8u), vm_read32(obj + 0xCu) >> 29);
-    static bool done;
     if (done || (int)vm_read32(obj + 8u) != -1) return;
     if ((vm_read32(obj + 0xCu) >> 29) != 1u) return;   // New Game's kind of request; a loaded save's is 0
     done = true;
+    s_shortcut_next = -1;
     vm_write32(obj + 4u, 0u);
     vm_write32(obj + 8u, (uint32_t)want);
     fprintf(stderr, "[start-shortcut] starting shortcut %d (chapter %d when below 30)\n", want, want + 1);

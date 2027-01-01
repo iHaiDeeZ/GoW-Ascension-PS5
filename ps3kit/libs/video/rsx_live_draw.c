@@ -342,6 +342,8 @@ void ld_ws_note(unsigned kind, unsigned a, unsigned b, unsigned c, unsigned d, u
     n->v[0] = a; n->v[1] = b; n->v[2] = c; n->v[3] = d; n->v[4] = e; n->v[5] = f; n->v[6] = g;
 }
 static int g_ld_hitch_ms = -1;
+static unsigned long long g_ld_ht_text_us, g_ld_ht_text_n, g_ld_ht_keys_n;   /* rsx_ld_psokeys.h */
+static unsigned long long g_ld_ht_slow_us; static rsx_dsp_texture g_ld_ht_slow;   /* the frame's slowest texture */
 static unsigned long long ld_hitch_clock(void)
 {
     extern unsigned long long ps3_qpc_us(void);
@@ -4021,7 +4023,7 @@ static void ld_hitch_frame(long long gap_us)
                             "report %llu, park %llu, spu-hold %llu, other %llu; pso %llu ms (%llu here), pso-wait %llu ms "
                             "(%llu skipped), tex %llu ms (%llu; hash %llu, create %llu, ring waits %llu ms x%llu, copy %llu, "
                             "%.1f MB), gpu-wait %llu ms, present %llu ms; %llu draws; file read %lld ms ago; "
-                            "load-hold %llu ms%c",
+                            "load-hold %llu ms; texts %llu ms (%llu), %llu keys kept; slowest texture %llu us (format %02X, %ux%u, %u levels%s)%c",
                     n, g_ld_frames, gap_us / 1000, (w[0] - w0[0]) / 1000, (w[1] - w0[1]) / 1000, (w[2] - w0[2]) / 1000,
                     (w[3] - w0[3]) / 1000, (w[4] - w0[4]) / 1000, (w[5] - w0[5]) / 1000, (w[6] - w0[6]) / 1000,
                     (w[7] - w0[7]) / 1000, g_ld_ht.pso_us / 1000, g_ld_ht.pso_n, g_ld_ht.psowait_us / 1000,
@@ -4029,7 +4031,9 @@ static void ld_hitch_frame(long long gap_us)
                     g_ld_ht.tex_create_us / 1000, g_ld_ht.tex_ring_us / 1000, g_ld_ht.tex_ring_n,
                     g_ld_ht.tex_copy_us / 1000, (double)g_ld_ht.tex_bytes / 1048576.0,
                     (fw - fw0) / 1000, (pr - pr0) / 1000,
-                    dr - dr0, rd ? (long long)(now - rd) / 1000 : -1ll, g_ld_ht.hold_us / 1000, 10);
+                    dr - dr0, rd ? (long long)(now - rd) / 1000 : -1ll, g_ld_ht.hold_us / 1000,
+                    g_ld_ht_text_us / 1000, g_ld_ht_text_n, g_ld_ht_keys_n, g_ld_ht_slow_us, g_ld_ht_slow.format, g_ld_ht_slow.width,
+                    g_ld_ht_slow.height, g_ld_ht_slow.mipmaps, g_ld_ht_slow.cubemap ? ", cube" : "", 10);
             /* [hitch+]: the work the split above cannot name (2026-12-01) */
             unsigned long long d[LD_VKP_N];
             for (int i = 0; i < LD_VKP_N; i++) d[i] = vk[i] - vk0[i];
@@ -4051,6 +4055,7 @@ static void ld_hitch_frame(long long gap_us)
     fw0 = fw; pr0 = pr; dr0 = dr; primed = 1;
     memcpy(vk0, vk, sizeof vk0); dqu0 = dqu; dqn0 = dqn; fc0 = fc; fb0 = fb; fu0 = fu;
     memset(&g_ld_ht, 0, sizeof g_ld_ht);
+    g_ld_ht_slow_us = 0; g_ld_ht_text_us = g_ld_ht_text_n = g_ld_ht_keys_n = 0;   /* LD_PSO_KEYS */
 }
 
 /* Asynchronous present. A present used to wait for the GPU to finish the
@@ -5564,8 +5569,19 @@ static ID3D12Resource* ld_tex_new(const D3D12_HEAP_PROPERTIES* hp, const D3D12_R
     return tex;
 }
 
+/* LD_TEX_HELP (rsx_vtx_help.h): the levels at hand lie in guest memory and stay there (not a buffer of the decoder's) */
+static int s_tc_guest;
+static int ld_tc_on(void);
+static void ld_tc_begin(void);
+static void ld_tc_level(u8* dst, const u8* src, u32 row, u32 pitch, u32 rows);
+static int ld_tc_check(const u8* src, u32 span, u32 crc, u64* serial);
+static int ld_tc_answer(u64 serial);
+static void ld_tc_wait(void);
 static ID3D12Resource* create_texture_mipped(DXGI_FORMAT fmt, const tex_level_t* lv, u32 n)
 {
+    const int by_help = s_tc_guest && ld_tc_on();
+    s_tc_guest = 0;
+    if (by_help) ld_tc_begin();
     if (n == 0) return NULL;
     if (!ld_upload_reserve(ld_levels_upload_bytes(lv, n))) return NULL;
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -5587,6 +5603,8 @@ static ID3D12Resource* create_texture_mipped(DXGI_FORMAT fmt, const tex_level_t*
             return NULL;
         }
         if (h0) g_ld_ht.tex_bytes += (u64)pitch * lv[m].rows;
+        if (by_help) ld_tc_level((u8*)g.upload_mapped + start, lv[m].data, lv[m].row_bytes, pitch, lv[m].rows);
+        else
         for (u32 y = 0; y < lv[m].rows; y++)
             memcpy(g.upload_mapped + start + (size_t)y * pitch,
                    lv[m].data + (size_t)y * lv[m].row_bytes, lv[m].row_bytes);
@@ -6255,13 +6273,14 @@ static ID3D12Resource* decode_guest_volume(const rsx_dsp_texture* t, u32 remap)
     /* LD_VOLUME_FLIPY=1 flips each slice's rows, LD_VOLUME_LE=1 reads the
      * halves little-endian, LD_VOLUME_CLAMP=1 turns negative and non-finite
      * halves into 0: interpretations to test against the PS3 frame (the fog
-     * still leaves black patches on the ground). The first decodes log each
-     * channel's range under both byte orders. */
-    static int flip = -1, le = 0, clampv = 0;
+     * still leaves black patches on the ground). LD_VOLUME_RANGES=1: the first decodes log each
+     * channel's range under both byte orders (always, before v01.10: 12.7 ms each for a 64x32x16 one on the PS5, as an area appeared). */
+    static int flip = -1, le = 0, clampv = 0, ranges = 0;
     if (flip < 0) { const char* e = getenv("LD_VOLUME_FLIPY"); flip = e && e[0] == '1';
                     e = getenv("LD_VOLUME_LE"); le = e && e[0] == '1';
-                    e = getenv("LD_VOLUME_CLAMP"); clampv = e && e[0] == '1'; }
-    if (texel == 8u && logs < 8) {
+                    e = getenv("LD_VOLUME_CLAMP"); clampv = e && e[0] == '1';
+                    e = getenv("LD_VOLUME_RANGES"); ranges = e && e[0] == '1'; }
+    if (texel == 8u && logs < 8 && ranges) {
         for (int order = 0; order < 2; order++) {
             float mn[4] = {1e30f, 1e30f, 1e30f, 1e30f}, mx[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
             u32 neg[4] = {0}, bad[4] = {0};
@@ -6283,6 +6302,7 @@ static ID3D12Resource* decode_guest_volume(const rsx_dsp_texture* t, u32 remap)
                     neg[0], neg[1], neg[2], neg[3], bad[0], bad[1], bad[2], bad[3]);
         }
     }
+    if (texel != 8u || flip || le || clampv || !rsx_tex_decode_halves(4u, 1, src, pitch, w, rows, 0, 0, texels))
     for (u32 y = 0; y < rows; y++) {
         const u32 sy = flip ? (y / h) * h + (h - 1u - y % h) : y;
         const u8* q = src + (size_t)sy * pitch;
@@ -6481,6 +6501,7 @@ static ID3D12Resource* decode_guest_texture(const rsx_dsp_texture* t, u32 remap)
             mw = mw > 1 ? mw >> 1 : 1;
             mh = mh > 1 ? mh >> 1 : 1;
         }
+        s_tc_guest = 1;   /* LD_TEX_HELP */
         return create_texture_mipped(dxgi, levels, n);
     }
 
@@ -6505,6 +6526,7 @@ static ID3D12Resource* decode_guest_texture(const rsx_dsp_texture* t, u32 remap)
         u8* texels = (u8*)malloc((size_t)w * h * 8u);
         if (!texels) return NULL;
         const u32 lw = log2_u32(w), lh = log2_u32(h);
+        if (!rsx_tex_decode_halves(4u, linear, src, pitch, w, h, lw, lh, texels))
         for (u32 y = 0; y < h; y++)
             for (u32 x = 0; x < w; x++) {
                 const u8* q = linear ? src + (size_t)y * pitch + (size_t)x * 8u
@@ -6539,6 +6561,7 @@ static ID3D12Resource* decode_guest_texture(const rsx_dsp_texture* t, u32 remap)
         u8* texels = (u8*)malloc((size_t)w * h * 4u);
         if (!texels) return NULL;
         const u32 lw = log2_u32(w), lh = log2_u32(h);
+        if (!rsx_tex_decode_halves(2u, linear, src, pitch, w, h, lw, lh, texels))
         for (u32 y = 0; y < h; y++)
             for (u32 x = 0; x < w; x++) {
                 const u8* q = linear ? src + (size_t)y * pitch + (size_t)x * 4u
@@ -6764,6 +6787,7 @@ static ID3D12Resource* decode_guest_texture_profiled(
     ID3D12Resource* result = decode_guest_texture(texture, remap);
     { const unsigned long long d = ps3_qpc_us() - lds0;
       g_lds_tex_n++; g_lds_tex_us += d; if (d > g_lds_tex_max_us) g_lds_tex_max_us = d;
+      if (d > g_ld_ht_slow_us) { g_ld_ht_slow_us = d; g_ld_ht_slow = *texture; }   /* LD_HITCH_MS: the frame's slowest */
       if (result) g_lds_tex_bytes += ld_tex_resource_bytes(result); }
 #if defined(YZ_PERF_PROFILE)
     g_ld_profile.total.texture_decode_qpc +=
@@ -7265,6 +7289,36 @@ __attribute__((noinline)) static void ld_dd_post_check(const rsx_dsp_texture* t,
     s_dd_torn++;
     e->dynamic_frame = g_ld_frames ? g_ld_frames : 1u;   /* looked at again at its next bind */
 }
+/* LD_TEX_HELP: the check by the helper. Until its answer is there the entry is not offered (crc_valid 0). */
+#define LD_TC_PEND 192u            /* fewer than LD_TC_ANSWERS */
+static struct { u64 serial, hash; u32 index, offset, crc; } s_tc_pend[LD_TC_PEND];
+static u32 s_tc_pend_n;
+static __attribute__((noinline)) void ld_tc_settle(void)
+{
+    u32 k = 0;
+    for (u32 i = 0; i < s_tc_pend_n; i++) {
+        const int a = ld_tc_answer(s_tc_pend[i].serial);
+        if (a < 0) { s_tc_pend[k++] = s_tc_pend[i]; continue; }
+        texcache_t* e = s_tc_pend[i].index < g.n_textures ? &g.textures[s_tc_pend[i].index] : NULL;
+        if (!e || !e->tex || e->offset != s_tc_pend[i].offset || e->content_hash != s_tc_pend[i].hash || e->content_crc != s_tc_pend[i].crc)
+            continue;   /* another texture's place by now */
+        if (a) { e->crc_valid = 1; s_dd[ld_dd_slot(e)] = (u16)(s_tc_pend[i].index + 1u); }
+        else { s_dd_torn++; e->dynamic_frame = g_ld_frames ? g_ld_frames : 1u; }
+    }
+    s_tc_pend_n = k;
+}
+/* Just decoded, to go to g.textures[index]. */
+static __attribute__((noinline)) void ld_dd_post_later(const rsx_dsp_texture* t, texcache_t* e, u32 index)
+{
+    const u32 span = ld_tex_dd_post() && s_tc_pend_n < LD_TC_PEND && !ld_tex_dedup_verify_on() ? texture_source_span(t) : 0u;
+    const u8* src = span ? guest_ptr(t->location, t->offset, span) : NULL;
+    u64 serial;
+    if (!src || !ld_tc_check(src, span, e->content_crc, &serial)) { ld_tc_wait(); ld_dd_post_check(t, e); return; }
+    e->crc_valid = 0;
+    s_tc_pend[s_tc_pend_n].serial = serial; s_tc_pend[s_tc_pend_n].hash = e->content_hash; s_tc_pend[s_tc_pend_n].index = index;
+    s_tc_pend[s_tc_pend_n].offset = e->offset; s_tc_pend[s_tc_pend_n].crc = e->content_crc;
+    s_tc_pend_n++;
+}
 /* The five-second line. */
 __attribute__((noinline)) static void ld_dd_report(void)
 {
@@ -7759,6 +7813,7 @@ static u32 texture_srv_slot(const rsx_dsp_texture* t)
             if (src) {
                 replacement.content_crc = ld_crc32c(src, span);
                 replacement.crc_valid = 1;
+                if (s_tc_pend_n) ld_tc_settle();   /* LD_TEX_HELP */
                 const u32 k = (u32)s_dd[ld_dd_slot(&replacement)];
                 if (k && k - 1u < g.n_textures) {
                     texcache_t* o = &g.textures[k - 1u];
@@ -7796,7 +7851,7 @@ static u32 texture_srv_slot(const rsx_dsp_texture* t)
            * are newer than dirty_gen), but a key sharing it would keep the torn
            * picture. Without the write watch there is nothing to tell by. */
           if (replacement.crc_valid) {
-              if (!ld_dirty_enabled()) ld_dd_post_check(t, &replacement);   /* LD_TEX_DEDUP_POST */
+              if (!ld_dirty_enabled()) ld_dd_post_later(t, &replacement, index);   /* LD_TEX_DEDUP_POST */
               else {
                   const u32 span = texture_source_span(t);
                   const u32 gnow = ld_dirty_sync(span ? guest_ptr(t->location, t->offset, span) : NULL, span);
@@ -11476,6 +11531,7 @@ static int ld_pso_lib_async(void)
     return decided == 1;
 }
 static void ld_recipes_start(void);   /* LD_PSO_WARM, below */
+static int ld_recipes_on(void);
 /* Open the library on its own thread when the device is made, not inside the
  * first draw: reading and parsing a 220 MB library took 278 ms there. */
 static DWORD WINAPI ld_pso_library_open_thread(void* arg)
@@ -11489,6 +11545,11 @@ static DWORD WINAPI ld_pso_library_open_thread(void* arg)
     fprintf(stderr, "[pso-lib] opened in the background in %.0f ms\n",
             (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart);
     ld_recipes_start();   /* LD_PSO_WARM: below */
+    /* LD_PSO_RECIPES_SAVE (default on; =0 off): the recipes are written while playing without a pipeline library too
+     * (vkd3d has none on the PS4/PS5, and the thread that saves both was started only by the library's opening: the
+     * console recorded every pipeline and never wrote one) */
+    { const char* e = getenv("LD_PSO_RECIPES_SAVE");
+      if (*(volatile int*)&g_pso_lib.state < 0 && ld_recipes_on() && !(e && e[0] == '0')) ld_pso_saver_start(); }
     return 0;
 }
 
@@ -11549,6 +11610,24 @@ static u64 ld_recipe_key(const ld_recipe* r)
     h = fnv1a(&r->rs, sizeof r->rs, h);
     if (r->has_layout) h = fnv1a(&r->layout, sizeof r->layout, h);
     return fnv1a(&r->packed, sizeof r->packed, h) | 1ull;
+}
+/* What the sets of known recipes go by (v01.10): the finished pipeline's own key where the cache goes by it too (LD_PSO_RT_CANON), so that
+ * one pipeline met with another alpha reference, or another value the pipeline does not take, is not written down again at every start
+ * (30-50 a start). LD_PSO_RECIPE_CANON=0: every field of the render state, as before. */
+static int ld_pso_rt_canon(void);
+static void ld_pso_desc_fill(D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, D3D12_INPUT_ELEMENT_DESC* il,
+                             const render_state_t* rs, const rsx_vertex_layout_plan* masked_layout, int packed_offsets);
+static u64 ld_desc_hash(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, u32 depth_bounds, u64 seed);
+static u64 ld_recipe_set_key(const ld_recipe* r)
+{
+    static int canon = -1;
+    if (canon < 0) { const char* e = getenv("LD_PSO_RECIPE_CANON"); canon = !(e && e[0] == '0') && ld_pso_rt_canon(); }
+    if (!canon || (r->has_layout && r->layout.count > 16u)) return ld_recipe_key(r);   /* more than 16: a damaged record */
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd;
+    D3D12_INPUT_ELEMENT_DESC il[16];
+    ld_pso_desc_fill(&pd, il, &r->rs, r->has_layout ? &r->layout : NULL, (int)r->packed);
+    const u64 d = ld_desc_hash(&pd, r->rs.depth_bounds_on ? 1u : 0u, 1469598103934665603ull);
+    return fnv1a(&d, 8, fnv1a(&r->vs_hash, 16, 1469598103934665603ull)) | 1ull;
 }
 /* LD_PSO_PRECOMPILE's ready list (pso_ready_v1.bin beside the library): the
  * recipe keys whose pipelines the saved library file holds, with that file's
@@ -11674,6 +11753,14 @@ static void ld_ready_write(u64* keys, u32 n)
 
 static int ld_recipe_file(char path[MAX_PATH], const char* what, int ship)
 {
+    if (ship) {   /* LD_PSO_SHIP=<folder> (the PS5 title: /app0/shaders; 0: none): a release's list in the game's own folder */
+        const char* d = getenv("LD_PSO_SHIP");
+        if (d && d[0]) {
+            if (d[0] == '0' && !d[1]) return 0;
+            const int m = snprintf(path, MAX_PATH, "%s/pso_%s_ship_v1.bin", d, what);
+            return m > 0 && m < MAX_PATH;
+        }
+    }
     if (!shader_disk_cache_prepare()) return 0;
     const int n = snprintf(path, MAX_PATH, "%s\\pso_%s%s_v1.bin", g_ld_shader_disk_dir, what, ship ? "_ship" : "");
     return n > 0 && n < MAX_PATH;
@@ -11878,6 +11965,7 @@ static void ld_rdy_put(u64 k, u64 k2, ID3D12PipelineState* p)
     }
     static LONG said; if (!InterlockedExchange(&said, 1)) fprintf(stderr, "[pso-rt] ready map full\n");
 }
+#include "rsx_ld_psokeys.h"   /* LD_PSO_KEYS: a key's pipeline, from one session to the next */
 /* LD_PSO_RT_FREE (default on; =0: the graphics thread probes the caches and
  * the library itself, as before): see ld_pso_rt_request. */
 static volatile LONG s_dq_failed;   /* no builder could be started: the old path (logged once) */
@@ -11900,9 +11988,9 @@ static void ld_recipe_record(const char* vs_hlsl, u32 vs_len, u64 vs_hash, const
     r.vs_hash = vs_hash; r.ps_hash = ps_hash; r.rs = *rs;
     if (layout) { r.layout = *layout; r.has_layout = 1; }
     r.packed = (u32)packed;
-    const u64 key = ld_recipe_key(&r);
+    const u64 key = ld_recipe_set_key(&r);
     const int sel = ld_sel_tag(rs, 0);   /* STRICT-SEL: as build_pso made it (the run's mode is decided by now) */
-    if (!rs->depth_bounds_on) ld_ready_add(key ^ (sel ? LD_SEL_KEY_TAG : 0));   /* stored in the library just before (build_pso) */
+    if (!rs->depth_bounds_on) ld_ready_add(ld_recipe_key(&r) ^ (sel ? LD_SEL_KEY_TAG : 0));   /* stored in the library just before (build_pso) */
     AcquireSRWLockExclusive(&s_recipe_lock);
     if (ld_rset_add(key)) {
         if (!sel && ld_vs_sel() && ld_rs_depth_exact(rs)) ld_sel_enqueue(&r, vs_hlsl, vs_len, ps_hlsl, ps_len);   /* STRICT-SEL */
@@ -11930,7 +12018,7 @@ static void ld_recipe_record(const char* vs_hlsl, u32 vs_len, u64 vs_hash, const
     }
     ReleaseSRWLockExclusive(&s_recipe_lock);
 }
-static int ld_recipes_pending(void) { return s_rnew_n || s_tnew_n; }   /* a hint, read unlocked */
+static int ld_recipes_pending(void) { return s_rnew_n || s_tnew_n || ld_pkeys_pending(); }   /* a hint, read unlocked */
 /* With the library (at exit and LD_PSO_SAVE_EVERY_S): this run's new recipes
  * and texts, appended. The lists are taken out under s_recipe_lock and
  * written after it is released: build_pso records under it, on the RSX
@@ -11949,6 +12037,7 @@ static void ld_file_trim(const char* path, long long keep)
 }
 static void ld_recipes_save(void)
 {
+    ld_pkeys_save();   /* LD_PSO_KEYS */
     AcquireSRWLockExclusive(&s_recipe_lock);
     char** t = s_tnew; const u32 tn = s_tnew_n;
     ld_recipe* r = s_rnew; const u32 rn = s_rnew_n;
@@ -12082,12 +12171,46 @@ static void ld_job_slow(void)
         ld_pso_test_delay();   /* once per build that compiles or creates (not a library load) */
     }
 }
+/* LD_PSO_WARM_PACE=<n> (v01.10; the PS5 title: 200; 0 or unset: none): the background threads make at most n pipelines a second
+ * together, the first LD_PSO_WARM_AFTER=<ms> after the list was read (the PS5 title: 2000; unset: at once). Unpaced it is ~280 a second,
+ * each a few files of the driver's cache opened and read, beside the title's own start; the console went down once in those seconds
+ * (2026-12-31, start 35 of a tour; the cause is not known). Nobody needs them before the first area is up (~25 s). */
+static int ld_warm_after(void)
+{
+    static int ms = -1;
+    if (ms < 0) { const char* e = getenv("LD_PSO_WARM_AFTER"); ms = e && *e ? atoi(e) : 0; if (ms < 0 || ms > 600000) ms = 0; }
+    return ms;
+}
+/* LD_PSO_WARM_PLAY=<n> (the PS5 title: 100; 0 or unset: as LD_PSO_WARM_PACE): the same while a game is being played, menus and loading
+ * screens aside. At 100 a second the thread cost the draw thread 0.12 ms a frame in chapter 22's flight for the first 80 s. */
+static void ld_warm_pace(int skipped)
+{
+    static int pace = -1, play;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static double due;   /* when the next one may start, seconds after the list was read */
+    if (pace < 0) {
+        const char* e = getenv("LD_PSO_WARM_PLAY"); play = e && *e ? atoi(e) : 0;
+        e = getenv("LD_PSO_WARM_PACE"); pace = e && *e && atoi(e) > 0 ? atoi(e) : 0;
+        if (play <= 0) play = pace;
+    }
+    if (!pace || skipped) return;
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+    const double now = (double)(t.QuadPart - s_wu.t0.QuadPart) / (double)f.QuadPart;
+    AcquireSRWLockExclusive(&lock);
+    if (due < now - 0.1) due = now - 0.1;
+    due += 1.0 / (g_ld_game_started && !g_ps3_load_turbo ? play : pace);
+    const double ahead = due - now;
+    ReleaseSRWLockExclusive(&lock);
+    if (ahead > 0.004) Sleep((DWORD)(ahead * 1000.0 < 1000.0 ? ahead * 1000.0 : 1000.0));
+}
 static DWORD WINAPI ld_warm_thread(void* arg)
 {
     ps3_host_thread_name("pso warm");
     const int first = (uintptr_t)arg == 1;
     t_ld_lowprio = !first;
     t_ld_sel_peek = 1;   /* STRICT-SEL: the warm-up never decides the run's mode */
+    if (!first && ld_warm_after()) Sleep((DWORD)ld_warm_after());
     for (;;) {
         const LONG i = first ? InterlockedIncrement(&s_wu.next1) - 1
                              : (LONG)s_wu.n1 + InterlockedIncrement(&s_wu.next) - 1;
@@ -12115,6 +12238,7 @@ static DWORD WINAPI ld_warm_thread(void* arg)
             }
         }
         t_ld_sel_force = 0;   /* STRICT-SEL */
+        if (!first) ld_warm_pace(ready);
         if (first && InterlockedIncrement(&s_wu.done1) == (LONG)s_wu.n1) {
             LARGE_INTEGER t1, f;
             QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f);
@@ -12151,6 +12275,7 @@ static void ld_recipes_start(void)
 {
     t_ld_sel_peek = 1;   /* STRICT-SEL: the library thread never decides the run's mode by use */
     if (!ld_recipes_on()) { InterlockedExchange(&s_wu_state, 2); return; }
+    ld_pkeys_open();   /* LD_PSO_KEYS */
     size_t tsz[2] = {0, 0}, rsz[2] = {0, 0};
     char* tb[2] = {NULL, NULL}; char* rb[2] = {NULL, NULL};
     char path[MAX_PATH];
@@ -12183,11 +12308,12 @@ static void ld_recipes_start(void)
      * one; recipes are found again after a torn one by their magic. Each of
      * this PC's files is cut after its last whole entry before anything is
      * appended. */
-    u32 nr = 0;
+    u32 nr = 0, nown = 0, nall = 0;
     size_t rvalid = 0;   /* this PC's recipe file: where its last whole record ends */
     const size_t total = rsz[0] / sizeof(ld_recipe) + rsz[1] / sizeof(ld_recipe);
     ld_recipe* list = total ? (ld_recipe*)malloc(total * sizeof *list) : NULL;
-    for (int ship = 0; ship < 2 && list; ship++)
+    for (int ship = 0; ship < 2 && list; ship++) {
+        if (ship) nown = nr;
         for (size_t o = 0; rb[ship] && o + sizeof(ld_recipe) <= rsz[ship]; ) {
             ld_recipe r; memcpy(&r, rb[ship] + o, sizeof r);
             if (r.magic != LD_RECIPE_MAGIC) {   /* torn record: the next one starts at the next magic */
@@ -12200,8 +12326,16 @@ static void ld_recipes_start(void)
             o += sizeof(ld_recipe);
             if (!ship) rvalid = o;
             if (r.gen != LD_RECIPE_GEN || nr >= total) continue;
-            if (ld_rset_add(ld_recipe_key(&r))) list[nr++] = r;
+            nall++;
+            if (ld_rset_add(ld_recipe_set_key(&r))) list[nr++] = r;
         }
+    }
+    /* LD_PSO_WARM_NEWEST (v01.10, default on; =0: in the order they were met): what this console met last goes first, as a game is
+     * continued where it was left; before it the oldest 64, the menus'. The shipped list follows, in the order of the title's start points. */
+    { const char* e = getenv("LD_PSO_WARM_NEWEST");
+      if (!(e && e[0] == '0'))
+          for (u32 i = 64, k = nown; i + 1 < k; i++) { k--; const ld_recipe t = list[i]; list[i] = list[k]; list[k] = t; }
+    }
     {   char cut[MAX_PATH];
         if (tb[0] && tvalid < tsz[0] && ld_recipe_file(cut, "hlsl", 0)) ld_file_cut(cut, tvalid, tsz[0]);
         if (rb[0] && list && rvalid < rsz[0] && ld_recipe_file(cut, "recipes", 0)) ld_file_cut(cut, rvalid, rsz[0]);
@@ -12209,6 +12343,7 @@ static void ld_recipes_start(void)
     InterlockedExchange(&s_recipes_ready, 1);
     ReleaseSRWLockExclusive(&s_recipe_lock);
     for (int ship = 0; ship < 2; ship++) { free(tb[ship]); free(rb[ship]); }
+    if (nall > nr) fprintf(stderr, "[pso-warm] %u recipes read, %u of them the same pipeline as another\n", nall, nall - nr);
     { const char* e = getenv("LD_PSO_WARM"); if (e && e[0] == '0') nr = 0; }
     if (!nr) { free(list); fprintf(stderr, "[pso-warm] no recipes yet (they are recorded during play)\n");
                InterlockedExchange(&s_wu_state, 2); return; }
@@ -12236,6 +12371,7 @@ static void ld_recipes_start(void)
     long n = ((long)si.dwNumberOfProcessors - 12) / 2;
     if (n < 1) n = 1;
     if (n > 4) n = 4;
+    { const char* e = getenv("LD_PSO_WARM_THREADS"); if (e && atoi(e) > 0) n = atoi(e) < 8 ? atoi(e) : 8; }
     s_wu.bg = n;
     QueryPerformanceCounter(&s_wu.t0);
     if (!n1) {
@@ -18930,6 +19066,37 @@ static ID3D12PipelineState* get_pso_full(   /* get_pso (LD_PSO_SAME) below */
         LD_PSO_BAIL("PSO cache full (MAX_PSOS)");
         return NULL;
     }
+    /* LD_PSO_KEYS: this key's pipeline from an earlier session, when it is ready: no text to make. (Not with what needs the
+     * texts, or the slot's program, at the slot's creation.) */
+    const ld_pkey_t* pk_known = NULL;
+    const int pk_on = ld_pkeys_mode() && ld_pso_rt_free() && ld_pso_async_on() && !(masked_layout && masked_layout->raw) &&
+                      !ld_eq_on() && !ld_u3px_on() && !ld_uber_on();
+    const u64 pk_key = pk_on ? fnv1a(&g_ld_rs, sizeof g_ld_rs, key) | 1ull : 0;
+    if (pk_on) {
+        ID3D12PipelineState* kept = ld_pkey_take(pk_key, &pk_known);
+        ld_pkeys_say();
+        if (kept) {
+            const u32 at = g.n_psos;
+            if (s_fsr3_vel[at]) ld_fsr3_vel_note(at, NULL, NULL, &rs, masked_layout, packed_payload);   /* (a slot is never reused) */
+            g.psos[at].fz_frame = 0;
+            g.psos[at].rjob = NULL; g.psos[at].fails = 0; g.psos[at].dd_stamp = 0; g.psos[at].dd_flags = 0;
+            g.psos[at].key = key;
+            g.psos[at].job = NULL;
+            g.psos[at].uber = NULL; g.psos[at].uber_va = 0; g.psos[at].uber_vva = 0;
+            g.psos[at].ub_vsh = 0; g.psos[at].sp_vsh = 0; g.psos[at].ub_vs_done = 0;
+            g.psos[at].ub_deny_frame = 0; g.psos[at].ub_flags = 0; g.psos[at].ub_ops = 0;
+            g.psos[at].slow = 0; g.psos[at].dq_pos = 0; g.psos[at].urged = 0;
+            g.psos[at].pso = kept;
+            g_ld_cur_slot = at + 1u;
+            s_fr.keys++;
+            g.n_psos++;
+            u32 s = pso_index_slot(key);
+            while (s_pso_index[s]) s = (s + 1u) & ((1u << PSO_INDEX_BITS) - 1u);
+            s_pso_index[s] = g.n_psos;
+            return kept;
+        }
+    }
+    const unsigned long long txt0 = ld_hitch_clock();   /* LD_HITCH_MS: the texts */
 
     static char vs_hlsl[256 * 1024];
     static char ps_hlsl[256 * 1024];
@@ -19390,6 +19557,8 @@ static ID3D12PipelineState* get_pso_full(   /* get_pso (LD_PSO_SAME) below */
         const u64 ph = fnv1a(ps_hlsl, pl, 1469598103934665603ull);
         u64 k1, k2;
         ld_pipe_keys(vs_hlsl, vl, vh, ps_hlsl, pl, ph, &rs, masked_layout, packed_payload, &k1, &k2);
+        if (pk_on && !s_fsr3_vel[slot]) ld_pkey_note(pk_key, pk_known, k1, k2);   /* (FSR3_OBJECTS' velocity draws need their texts) */
+        if (txt0) { g_ld_ht_text_us += ld_hitch_clock() - txt0; g_ld_ht_text_n++; }
         pso = ld_rdy_find(k1, k2, 1);
         s_dg.rt_lookups++;
         int asked = 0;
@@ -22855,6 +23024,7 @@ static void ld_movie_capture_overlay(void)
 
     /* A guest flip still marks a new texture-generation boundary even though
      * the guest surface is not sent to the swap chain. */
+    if (s_tc_pend_n) ld_tc_settle();   /* LD_TEX_HELP: a texture written during its copy is looked at again at its next bind */
     g_ld_frames++;
     ld_tsr_frame();   /* LD_TEX_READ_KB */
     ld_movie_reset_rings();
@@ -33764,6 +33934,7 @@ presented:
       g_ld_last_frame_draws = (u32)(g_ld_stats.packets_seen - packets_at_last_frame);
       packets_at_last_frame = g_ld_stats.packets_seen; }
     w2_ww_frame();   /* W2_WWMEAS */
+    if (s_tc_pend_n) ld_tc_settle();   /* LD_TEX_HELP: a texture written during its copy is looked at again at its next bind */
     g_ld_frames++;
     ld_tsr_frame();   /* LD_TEX_READ_KB */
 #if defined(YZ_PERF_PROFILE)

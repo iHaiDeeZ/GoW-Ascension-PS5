@@ -23,6 +23,7 @@ static void rsx_vertex_fetch_run(const rsx_vertex_fetch_plan* p, u32 v0, u32 bas
 static void rsx_vertex_fetch_many(const rsx_vertex_fetch_plan* p, const rsx_vertex_ref* r, u32 n, u8* chunk) {}
 void rsx_live_draw_vtx_join(void);
 static u32 last_label; volatile int g_ld_idx_note_on; long long g_ld_idx_hit, g_ld_idx_miss, g_ld_idx_bad; static u16 gidx[SLOTS][256]; static u64 ijobs, ibad; int (*volatile g_zp_idle_work)(unsigned, int);
+static u32 ld_dd_crc(const u8* p, u32 n) { return 0; }   /* (textures: test_rsx_tex_help_queue.c) */
 #include "rsx_vtx_help.h"
 static int ld_vcopy_nt(void) { return 1; }
 static void ld_copy_nt(void* d, const void* s, size_t n) { memcpy(d, s, n); }

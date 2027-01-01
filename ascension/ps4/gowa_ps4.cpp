@@ -525,6 +525,18 @@ __attribute__((constructor(200))) void gowa_early() {
     // v00.41: pipeline warming on the builders (LD_VKPIPE_WARM, rsx_live_draw.c + vkd3d) hung the boot on the console
     // (0 game flips); off until fixed. The [hitch+]/[vk-pipe] counters stay.
     set_default("LD_VKPIPE_WARM", "1");
+#if defined(__PROSPERO__)
+    // PS5 v01.10: every pipeline met in play is remembered (scratch/rsx_shader_cache_v2/pso_*_v1.bin) and built ahead by
+    // a thread of the lowest priority from the next start on, together with the list that comes with the title
+    // (/app0/shaders/pso_*_ship_v1.bin): a new area found its hundreds of pipelines missing (chapter 20's first frames:
+    // 54 + 163 ms; with them ready 40 ms). The game does not wait for it. LD_PSO_WARM=0: nothing is built ahead;
+    // LD_PSO_SHIP=0: only what this console met itself; LD_PSO_RECIPES=0: nothing is remembered either.
+    set_default("LD_PSO_PRECOMPILE", "0");
+    set_default("LD_PSO_SHIP", "/app0/shaders");
+    set_default("LD_PSO_WARM_PACE", "200");   // a second; 0: as fast as it goes
+    set_default("LD_PSO_WARM_PLAY", "100");    // the same while playing (menus and loading screens aside); 0: as LD_PSO_WARM_PACE
+    set_default("LD_PSO_WARM_AFTER", "2000"); // ms after the start; 0: at once
+#endif
     // (PS4_D3DCOMPILE_WAIT_MS: set before ps4_d3dcompile_setup, v00.83.)
 #if defined(__PROSPERO__)
     // Builders while a frame waits for new pipelines (rsx_live_draw.c LD_FD_HELPERS; its "auto" counts the processors
@@ -1208,11 +1220,12 @@ extern "C" int g_ld_prefetch, g_ld_wk_delay_ns;
 extern "C" int g_gcm_park_notice;
 extern "C" volatile int g_spu_ll_seq;   // v01.00: spu_coherency.c, SPU_LL_SEQ
 // v00.99's own switches: rsx_vtx_late.h, rsx_vtx_run.h, rsx_tex_swatch.h, rsx_live_draw.c, rsx_ld_present.h, edge_sw99.h
-extern "C" volatile int g_edge_move, g_ld_ahead, g_ld_mesh_pool, g_ld_eg_skip, g_ld_vtx_run, g_ld_vtx_pos, g_ld_vtx_help, g_ld_vtx_list, g_ld_vtx_labels, g_ld_fd_early, g_ld_vtx_idle, g_ld_vtx_behind, g_ld_vtx_leave, g_ld_idx_note_on, g_ld_vtx_wide, g_w2_merge, g_ld_tex_swatch, g_ld_tex_miss_crc, g_ld_split_present_want, g_edge_sw99[16];
+extern "C" volatile int g_edge_move, g_ld_ahead, g_ld_mesh_pool, g_ld_eg_skip, g_ld_vtx_run, g_ld_vtx_pos, g_ld_vtx_help, g_ld_tex_help, g_ld_vtx_list, g_ld_vtx_labels, g_ld_fd_early, g_ld_vtx_idle, g_ld_vtx_behind, g_ld_vtx_leave, g_ld_idx_note_on, g_ld_vtx_wide, g_w2_merge, g_ld_tex_swatch, g_ld_tex_miss_crc, g_ld_split_present_want, g_edge_sw99[16];
 extern "C" volatile int g_w2_frun, g_gcm_report_fast;   // rsx_fifo_run.h, gcm_walk_fast.h
 extern "C" volatile int g_ld_fps_2way, g_ld_fp1, g_ld_pso_count, g_ld_surf_keys, g_ld_surf_probe_memo;   // rsx_ld_fps2way.h, _fp1pass.h, _psocount.h, _surfkeys.h
 extern "C" void spurs_lane_prio_lab(const char* arg, char* out, size_t size);   // the lab's "spr" (cellSpurs.c)
 extern "C" volatile int g_zp_helper_pause, g_zp_lock_spin, g_zp_proxy, g_zp_cpu;   // zp_helper.inc, zp_pool.inc
+extern "C" void gowa_shortcut_goto(int n);   // ascension_vram_guard.cpp
 extern "C" void cellGcm_set_flip_pace(double fps); extern "C" double cellGcm_flip_pace_fps(void);   // cellGcmSys.c
 // v01.01: poll_kick.inc, ppu_sysprx.cpp, sys_timer.c
 extern "C" volatile int g_ld_vsync;   /* rsx_live_draw.c */
@@ -1230,7 +1243,7 @@ extern "C" volatile int g_spurs_poll_kick, g_lwm_spin_us, g_sys_usleep_spin_us, 
 void lab_sw(int fd, const char* arg)
 {
     static const struct { const char* name; int* v; } k[] = { { "llseq", (int*)&g_spu_ll_seq }, { "ldpf", &g_ld_prefetch }, { "wkns", &g_ld_wk_delay_ns }, { "flash", (int*)&g_ld_flash }, { "idx", &g_edge_idx }, { "ibirq", &g_spu_ib_sw.irq }, { "texdup", (int*)&g_ld_tex_dd_post }, { "gputhr", (int*)&g_ps5_gpu_threads }, { "texback", (int*)&g_ld_tex_back }, { "pknotice", &g_gcm_park_notice },
-        { "egskip", (int*)&g_ld_eg_skip }, { "vrun", (int*)&g_ld_vtx_run }, { "vpos", (int*)&g_ld_vtx_pos }, { "vhelp", (int*)&g_ld_vtx_help }, { "mpool", (int*)&g_ld_mesh_pool }, { "ahead", (int*)&g_ld_ahead }, { "move", (int*)&g_edge_move }, { "vlist", (int*)&g_ld_vtx_list }, { "vlabel", (int*)&g_ld_vtx_labels }, { "fdearly", (int*)&g_ld_fd_early }, { "vidle", (int*)&g_ld_vtx_idle }, { "vbehind", (int*)&g_ld_vtx_behind }, { "vleave", (int*)&g_ld_vtx_leave }, { "idxnote", (int*)&g_ld_idx_note_on }, { "vwide", (int*)&g_ld_vtx_wide }, { "merge", (int*)&g_w2_merge }, { "texsw", (int*)&g_ld_tex_swatch },
+        { "egskip", (int*)&g_ld_eg_skip }, { "vrun", (int*)&g_ld_vtx_run }, { "vpos", (int*)&g_ld_vtx_pos }, { "vhelp", (int*)&g_ld_vtx_help }, { "texhelp", (int*)&g_ld_tex_help }, { "mpool", (int*)&g_ld_mesh_pool }, { "ahead", (int*)&g_ld_ahead }, { "move", (int*)&g_edge_move }, { "vlist", (int*)&g_ld_vtx_list }, { "vlabel", (int*)&g_ld_vtx_labels }, { "fdearly", (int*)&g_ld_fd_early }, { "vidle", (int*)&g_ld_vtx_idle }, { "vbehind", (int*)&g_ld_vtx_behind }, { "vleave", (int*)&g_ld_vtx_leave }, { "idxnote", (int*)&g_ld_idx_note_on }, { "vwide", (int*)&g_ld_vtx_wide }, { "merge", (int*)&g_w2_merge }, { "texsw", (int*)&g_ld_tex_swatch },
         { "texcrc", (int*)&g_ld_tex_miss_crc }, { "frun", (int*)&g_w2_frun }, { "repfast", (int*)&g_gcm_report_fast },
         { "fps2", (int*)&g_ld_fps_2way }, { "fp1", (int*)&g_ld_fp1 }, { "psoc", (int*)&g_ld_pso_count }, { "skeys", (int*)&g_ld_surf_keys }, { "smemo", (int*)&g_ld_surf_probe_memo }, { "pqueue", (int*)&g_ld_split_present_want },
         { "d640p", (int*)&g_edge_sw99[0] }, { "d640c", (int*)&g_edge_sw99[1] }, { "pl74c", (int*)&g_edge_sw99[2] },
@@ -1641,6 +1654,10 @@ void* lab_thread(void* arg) {
                     st_pool_lab(cmd[6] ? cmd + 7 : "", out, sizeof out);
                     if (cmd[6]) { printf("[lab] %s", out); fflush(stdout); }
                     lab_say(fd, out);
+                }
+                else if (!strncmp(cmd, "goto ", 5)) {   // goto <0..125>: the next New Game starts there (tests: with a save folder of their own)
+                    gowa_shortcut_goto(atoi(cmd + 5));
+                    lab_say(fd, "goto: at the next New Game\n");
                 }
                 else if (!strncmp(cmd, "pad", 3)) {   // pad <mask> <polls> [lx ly [rx ry]]; no arguments: how many wait
                     int st[4] = {-1, -1, -1, -1}, polls = 0;

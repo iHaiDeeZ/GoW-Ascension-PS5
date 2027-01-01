@@ -42,7 +42,8 @@ volatile int g_ld_vtx_behind = 64; /* LD_VTX_BEHIND: so many not begun: the draw
 #define LD_VH_BEHIND ((u32)g_ld_vtx_behind)
 #define LD_VH_CHUNK 12288u         /* converted and copied this much at a time: both stay in the first-level cache */
 typedef struct __attribute__((aligned(64))) {
-    u32 kind;                      /* 1 positions only, 2 the plan's every slot but plan.skip, 3 a label, 4 as 2 from a list (s_vh_refs), 5 indices */
+    u32 kind;                      /* 1 positions only, 2 the plan's every slot but plan.skip, 3 a label, 4 as 2 from a list (s_vh_refs), 5 indices,
+                                    * 6 rows of a texture (LD_TEX_HELP: n rows of stride bytes, base apart at dst), 7 its bytes checked */
     u32 v0, base, n, stride, ahead, csr;
     u32 addr, val;                 /* kind 3: a label's address and value */
     u64 done;                      /* (__atomic) the number after the last job of this place that is finished */
@@ -92,6 +93,36 @@ static void ld_vh_release(void)
         if (!ld_vh_done(p) && s_vh_job[p & (LD_VH_JOBS - 1u)].kind != 3u) return;   /* whoever is in it comes here after it */
     }
 }
+/* LD_TEX_HELP (v01.10; default on, =0 off; the lab's "sw texhelp 0|1"): a new texture's bytes go to the upload ring by the same queue.
+ * A new area's first frame brings 40-60 MB of textures: ~5 ms of copying and ~4 ms of reading them once more
+ * (LD_TEX_DEDUP_POST: were they written meanwhile?) on the draw thread, while the recorder has nothing to do yet. Only textures copied as
+ * they lie in guest memory (the compressed ones: nearly all the bytes). In pieces of LD_TC_PIECE; with LD_VTX_BEHIND of them not begun
+ * the draw thread copies the next one itself. Done before the guest can see the RSX pass the draw and before the GPU gets the list, as
+ * the vertices (ld_vh_join). The check's answer is collected at the next new texture (ld_tc_settle): until then the texture is not
+ * offered to others with the same bytes. */
+volatile int g_ld_tex_help = -1;
+#define LD_TC_PIECE 65536u
+#define LD_TC_ANSWERS 256u         /* power of two */
+static struct __attribute__((aligned(64))) { u64 serial; u32 same; } s_tc_ans[LD_TC_ANSWERS];   /* (serial __atomic, last) */
+static struct { long long pieces, own, checks; } s_tcs;
+/* n bytes to write-combined memory, 64-byte aligned dst: read ahead by 512 bytes (the quickest of 512-4096 on the PS5, v01.07) */
+__attribute__((target("avx2"))) static void ld_tc_block(u8* d, const u8* s, size_t n)
+{
+    size_t i = 0;
+    for (; i + 64u <= n; i += 64u) {
+        _mm_prefetch((const char*)(s + i + 512), _MM_HINT_T0);
+        const __m256i a = _mm256_loadu_si256((const __m256i*)(s + i)), b = _mm256_loadu_si256((const __m256i*)(s + i + 32));
+        _mm256_stream_si256((__m256i*)(d + i), a);
+        _mm256_stream_si256((__m256i*)(d + i + 32), b);
+    }
+    if (i < n) memcpy(d + i, s + i, n - i);
+}
+static void ld_tc_rows(u8* d, const u8* s, u32 row, u32 pitch, u32 rows)
+{
+    if (row == pitch) ld_tc_block(d, s, (size_t)row * rows);
+    else for (u32 y = 0; y < rows; y++) ld_tc_block(d + (size_t)y * pitch, s + (size_t)y * row, row);
+    _mm_sfence();
+}
 /* n big-endian 16-bit indices to dst (write-combined memory: in order, whole vectors) */
 __attribute__((target("avx2"))) static void ld_vh_swap16(u8* dst, const u8* src, u32 n)
 {
@@ -111,6 +142,18 @@ static void ld_vh_run(u64 k, u32 kind, u8* chunk)
     if (kind == 5u) {
         ld_vh_swap16(j->dst, j->src, j->n);
         _mm_sfence();
+        __atomic_store_n(&j->done, k + 1u, __ATOMIC_SEQ_CST);
+        ld_vh_release();
+        return;
+    }
+    if (kind == 6u || kind == 7u) {   /* LD_TEX_HELP */
+        if (kind == 6u) ld_tc_rows(j->dst, j->src, j->stride, j->base, j->n);
+        else {
+            for (u64 p = k - j->ahead; p < k; p++) while (!ld_vh_done(p)) _mm_pause();   /* its own pieces, begun before this one */
+            const u32 a = j->addr & (LD_TC_ANSWERS - 1u);
+            s_tc_ans[a].same = ld_dd_crc(j->src, j->n) == j->val;
+            __atomic_store_n(&s_tc_ans[a].serial, (u64)j->v0 << 32 | j->addr, __ATOMIC_RELEASE);
+        }
         __atomic_store_n(&j->done, k + 1u, __ATOMIC_SEQ_CST);
         ld_vh_release();
         return;
@@ -312,6 +355,71 @@ static int ld_vh_index(u8* dst, const u8* src, u32 n)
     if (__builtin_expect(__atomic_load_n(&s_lrs_csleep.v, __ATOMIC_RELAXED) != 0, 0)) { s_vh.wakes++; lrs_wake_consumer(); }
     return 1;
 }
+/* LD_TEX_HELP: a place in the queue for a texture's job, or NULL (the draw thread does it itself). */
+static ld_vh_job* ld_tc_place(void)
+{
+    if (!ld_vh_on() || GetCurrentThreadId() != s_vh.owner) return NULL;
+    const u64 put = s_vh_put.v;
+    if (put - s_vh.joined >= LD_VH_JOBS) {
+        while (s_vh.joined < put && ld_vh_done(s_vh.joined)) s_vh.joined++;
+        if (put - s_vh.joined >= LD_VH_JOBS) { s_vh.full++; return NULL; }
+    }
+    if (put - __atomic_load_n(&s_vh_claim.v, __ATOMIC_RELAXED) >= LD_VH_BEHIND) return NULL;
+    return &s_vh_job[put & (LD_VH_JOBS - 1u)];
+}
+static void ld_tc_go(void)
+{
+    __atomic_store_n(&s_vh_last_put, __rdtsc(), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_vh_put.v, s_vh_put.v + 1u, __ATOMIC_RELEASE);
+    if (__builtin_expect(__atomic_load_n(&s_lrs_csleep.v, __ATOMIC_RELAXED) != 0, 0)) { s_vh.wakes++; lrs_wake_consumer(); }
+}
+static int ld_tc_on(void)
+{
+    if (g_ld_tex_help < 0) { const char* e = getenv("LD_TEX_HELP"); g_ld_tex_help = !(e && *e == '0'); }
+    return g_ld_tex_help > 0;
+}
+static u64 s_tc_first;             /* the queue's number at the texture's first piece */
+static void ld_tc_begin(void) { s_tc_first = s_vh_put.v; }
+/* A level's rows (row bytes each, at src one behind the other, in guest memory) to the ring at dst, pitch apart. */
+static void ld_tc_level(u8* dst, const u8* src, u32 row, u32 pitch, u32 rows)
+{
+    if ((u64)row * rows < 4096u) { ld_tc_rows(dst, src, row, pitch, rows); return; }   /* the small levels: not worth a place */
+    while (rows) {
+        u32 n = LD_TC_PIECE / row;
+        if (!n) n = 1;
+        if (n > rows) n = rows;
+        ld_vh_job* j = ld_tc_place();
+        if (j) {
+            j->kind = 6u; j->dst = dst; j->src = src; j->n = n; j->stride = row; j->base = pitch;
+            s_tcs.pieces++;
+            ld_tc_go();
+        } else { s_tcs.own++; ld_tc_rows(dst, src, row, pitch, n); }
+        dst += (size_t)n * pitch; src += (size_t)n * row; rows -= n;
+    }
+}
+/* The bytes a texture was just copied from (span of them at src, crc before the copy) looked at once more, behind its pieces.
+ * 0: not taken. The answer comes under *serial. */
+static int ld_tc_check(const u8* src, u32 span, u32 crc, u64* serial)
+{
+    static u64 next = 1;
+    const u64 mine = s_vh_put.v - s_tc_first;
+    if (!ld_tc_on() || mine >= LD_VH_JOBS) return 0;
+    ld_vh_job* j = ld_tc_place();
+    if (!j) return 0;
+    *serial = next++;
+    j->kind = 7u; j->src = src; j->n = span; j->val = crc; j->addr = (u32)*serial; j->v0 = (u32)(*serial >> 32); j->ahead = (u32)mine;
+    s_tcs.checks++;
+    ld_tc_go();
+    return 1;
+}
+/* The texture's pieces are all copied (before the draw thread checks it itself). */
+static void ld_tc_wait(void) { if (s_vh_put.v != s_tc_first) ld_vh_join(); }
+/* 1: the same bytes, 0: written meanwhile, -1: not looked at yet. */
+static int ld_tc_answer(u64 serial)
+{
+    const u32 a = (u32)serial & (LD_TC_ANSWERS - 1u);
+    return __atomic_load_n(&s_tc_ans[a].serial, __ATOMIC_ACQUIRE) == serial ? (int)s_tc_ans[a].same : -1;
+}
 /* The FIFO walker's label writes (0x1D74, cellGcmSetWriteTextureLabel: EDGE's, after every one of its draws: the SPUs may
  * use the draw's vertex buffer again). With conversions still to do, the label waits its turn behind them, written by
  * whoever gets there; waiting for them here would be waiting after every draw. Anything else the guest can see joins, so
@@ -351,6 +459,9 @@ static void ld_vh_report(void)
     static long long l[8], ll[3]; static unsigned long long lt;
     fprintf(stderr, "[vtx-list] per 5s (LD_VTX_LIST=%d): %lld lists, %lld vertices, too long %lld%c", g_ld_vtx_list, s_vh.lists - ll[0], s_vh.lverts - ll[1], s_vh.llong - ll[2], 10);
     ll[0] = s_vh.lists; ll[1] = s_vh.lverts; ll[2] = s_vh.llong;
+    { static long long tp, to, tk;
+      if (s_tcs.pieces != tp || s_tcs.own != to) fprintf(stderr, "[tex-help] per 5s: %lld pieces of new textures by the helper, %lld by the draw thread, %lld checks%c", s_tcs.pieces - tp, s_tcs.own - to, s_tcs.checks - tk, 10);
+      tp = s_tcs.pieces; to = s_tcs.own; tk = s_tcs.checks; }
     fprintf(stderr, "[vtx-help] per 5s (LD_VTX_HELP=%d): positions %lld, whole %lld draws, %lld vertices; queue full %lld; joins with work left %lld, waited in "
                     "%lld, %lld kcycles; done by the draw thread %lld; labels %lld; woken %lld in all%c", g_ld_vtx_help, s_vh.pos - l[0], s_vh.whole - l[1], s_vh.verts - l[2],
             s_vh.full - l[3], s_vh.joins - l[4], s_vh.waits - l[5], (long long)((s_vh.wait_tsc - lt) / 1000u), s_vh.stolen - l[6], s_vh.labels - l[7], s_vh.wakes, 10);

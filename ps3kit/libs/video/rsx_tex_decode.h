@@ -227,4 +227,41 @@ static int rsx_tex_decode_rgba8(u32 base_fmt, int linear, const u8* src, u32 pit
     return 1;
 }
 
+/* v01.10: one level of big-endian 16-bit halves (per: 2 Y16_X16_FLOAT, 4 W16_Z16_Y16_X16_FLOAT), swizzled or pitch-linear, to the same
+ * halves little-endian, tightly packed (R16G16_FLOAT, R16G16B16A16_FLOAT). God of War: Ascension's areas bring seven 128x128 tables of
+ * the first kind each: 13 ms texel by texel on the PS5. Returns 0 when it does not take it (as above). */
+static int rsx_tex_decode_halves(u32 per, int linear, const u8* src, u32 pitch, u32 w, u32 h, u32 lw, u32 lh, u8* dst)
+{
+    if (rsx_tex_decode_fast < 0) { const char* e = getenv("LD_TEX_FAST"); rsx_tex_decode_fast = !(e && e[0] == '0'); }
+    if (!rsx_tex_decode_fast || (per != 2u && per != 4u) || !w || !h || w > 4096u || h > 4096u) return 0;
+    const __m128i sw = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    const u32 size = per * 2u;
+    if (linear) {
+        for (u32 y = 0; y < h; y++, dst += (size_t)w * size) {
+            const u8* s = src + (size_t)y * pitch;
+            const u32 n = w * size;
+            u32 i = 0;
+            for (; i + 16u <= n; i += 16u) _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(s + i)), sw));
+            for (; i < n; i += 2u) { dst[i] = s[i + 1u]; dst[i + 1u] = s[i]; }
+        }
+        return 1;
+    }
+    u32* xt = (u32*)malloc((size_t)w * sizeof(u32));
+    if (!xt) return 0;
+    for (u32 x = 0; x < w; x++) xt[x] = rsx_td_morton(x, 0, lw, lh);
+    for (u32 y = 0; y < h; y++) {
+        const u8* row = src + (size_t)rsx_td_morton(0, y, lw, lh) * size;   /* (disjoint bits: | is +) */
+        if (per == 2u) for (u32 x = 0; x < w; x++, dst += 4) {
+            u32 v; memcpy(&v, row + (size_t)xt[x] * 4u, 4);
+            v = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+            memcpy(dst, &v, 4);
+        } else for (u32 x = 0; x < w; x++, dst += 8) {
+            u64 v; memcpy(&v, row + (size_t)xt[x] * 8u, 8);
+            v = ((v & 0x00FF00FF00FF00FFull) << 8) | ((v >> 8) & 0x00FF00FF00FF00FFull);
+            memcpy(dst, &v, 8);
+        }
+    }
+    free(xt);
+    return 1;
+}
 #endif /* PS3RECOMP_RSX_TEX_DECODE_H */
