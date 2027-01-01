@@ -25,7 +25,9 @@ Every line this adds ends in /* EDGE_NATIVE */. Kinds:
   entrada_segue  at a function's entry: the native does part of it and the lifted code goes on (reloaded)
   entrada_vai    at the entry of a function that is a piece of a loop (the lifter makes a function of each address a
                  transfer goes to): the native does the whole loop and returns k; control goes to the lifted function at
-                 destinos[k-1] as the loop's own transfer would (SPU_XFER)
+                 destinos[k-1] as the loop's own transfer would (SPU_XFER); a destino "RET" is the function's return (SPU_RET).
+                 0: the lifted function runs, from the state as the native left it (its hook stands before the register
+                 loads): it may have done the first passes
 At a label (a block boundary) every SPU register is current in ctx->gpr (the lifter stores each one at its last write
 in a block), except at the head of a loop tools/spu_loop_regs.py took: there the loop's registers (its marker line's
 loads) are stored first.
@@ -47,7 +49,10 @@ SM = "jobmod_3a88c1cb87a9_e11A08"   # SCREAM mp3, the decoder (v00.34)
 BF = "jobmod_bf8bf67dc387_e6978"   # (v00.35: its 0x4048, boxes against five-plane records)
 NZ = "jobmod_0be5cb89a80c_e41E8"   # General6's noise job (v00.52: its noise body 0x4AB0)
 PM = "spu_wws_pm_at_0077CA80"      # the job manager (v01.06: the loop between jobs and its interrupt)
+W229 = "jobmod_e9f3f00d551e_e12D8"   # the texture streaming's distances
+P1M = "spu_0000_at_00671880"         # the particles' task (the task set's image 1)
 WV = "jobmod_e2b4f0813802_e77C8"   # moved vertices: the sea (v01.06: its waves, 0xA7D8)
+P3M = "spu_0002_at_00689000"       # the particles' program
 MARK = "/* EDGE_NATIVE */"
 LOOPMARK = "/* LOOPREGS */"
 INC_AFTER = '#include "../../runtime/spu/spu_helpers.h"'
@@ -358,6 +363,45 @@ HOOKS = [
     # and their drivers, which stay lifted with their hooks and are called; made by tools/spu_region.py
     # (edge_gowa/edge_rgn.h; tests/run_edge_rgn.sh). Off: GOWA_EDGE_OFF=JOB ----
     J("JOB/44E0", "edge_gowa/edge_rgn.h", "edge_rgn_44e0", "000044E4", kind="entrada"),
+    # ---- the texture streaming's distances (module 229, a lane job), and the small fills of four modules
+    # (edge_gowa/w229_scan.h, ls_fill.h; tests/run_w229.sh) ----
+    J("T229/45E0", "edge_gowa/w229_scan.h", "w229_45e0", "000045E0", mod=W229, kind="entrada_vai", destinos=["0000469C"]),
+    J("T229/53CC", "edge_gowa/ls_fill.h", "ls_fill16", "000053CC", mod=W229, kind="entrada_segue"),
+    J("SA/1AB74", "edge_gowa/ls_fill.h", "ls_fill16", "0001AB74", mod=SA, kind="entrada_segue"),
+    J("SA/1D300", "edge_gowa/ls_fill.h", "ls_store128", "0001D300", mod=SA, kind="entrada_segue"),
+    J("SM/15AFC", "edge_gowa/ls_fill.h", "ls_fill16", "00015AFC", mod=SM, kind="entrada_segue"),
+    J("S3/4AF4", "edge_gowa/ls_fill.h", "ls_fill16", "00004AF4", mod="jobmod_94e481bc4862_e0A00", kind="entrada_segue"),
+    # ---- the particles' task (image 1): its hot loops (edge_gowa/pt1_particles.h; tests/run_pt1.sh). 70EC and D230 do all
+    # of it, the others every pass but the last ----
+    J("P1/70EC", "edge_gowa/pt1_particles.h", "pt1_70ec", "000070EC", mod=P1M, kind="entrada_vai", destinos=["00009CE8", "00006E30"]),
+    J("P1/D230", "edge_gowa/pt1_particles.h", "pt1_d230", "0000D230", mod=P1M, kind="entrada"),
+    J("P1/7F58", "edge_gowa/pt1_particles.h", "pt1_7f58", "00007F58", mod=P1M, kind="entrada_segue"),
+    J("P1/5698", "edge_gowa/pt1_particles.h", "pt1_5698", "00005698", mod=P1M, kind="entrada_segue"),
+    J("P1/5920", "edge_gowa/pt1_particles.h", "pt1_5920", "00005920", mod=P1M, kind="entrada_segue"),
+    J("P1/CB90", "edge_gowa/pt1_particles.h", "pt1_cb90", "0000CB90", mod=P1M, kind="entrada_segue"),
+    J("P1/54D8", "edge_gowa/pt1_particles.h", "pt1_54d8", "000054D8", mod=P1M, kind="entrada_segue"),
+    J("P1/8188", "edge_gowa/pt1_particles.h", "pt1_8188", "00008188", mod=P1M, kind="entrada_segue"),
+    J("P1/8320", "edge_gowa/pt1_particles.h", "pt1_8320", "00008320", mod=P1M, kind="entrada_segue"),
+    J("P1/6670", "edge_gowa/pt1_particles.h", "pt1_6670", "00006670", mod=P1M, kind="entrada_segue"),
+    J("P1/4B78", "edge_gowa/pt1_particles.h", "pt1_4b78", "00004B78", mod=P1M, kind="entrada_segue"),
+    J("P1/4C10", "edge_gowa/pt1_particles.h", "pt1_4c10", "00004C10", mod=P1M, kind="entrada_segue"),
+    J("P1/4C68", "edge_gowa/pt1_particles.h", "pt1_4c68", "00004C68", mod=P1M, kind="entrada_segue"),
+    # ---- the particles' program: its loops (edge_gowa/pt3_particles.h; tests/run_pt3.sh) ----
+    J("P3/6118", "edge_gowa/pt3_particles.h", "pt3_6118", "00006118", mod=P3M, kind="entrada"),
+    J("P3/6330", "edge_gowa/pt3_particles.h", "pt3_6330", "00006330", mod=P3M, kind="entrada_vai", destinos=["00006318", "RET"]),
+    J("P3/61E8", "edge_gowa/pt3_particles.h", "pt3_61e8", "000061E8", mod=P3M, kind="entrada_vai", destinos=["00006324", "00006290"]),
+    J("P3/7708", "edge_gowa/pt3_particles.h", "pt3_7708", "00007708", mod=P3M, kind="entrada_vai", destinos=["00007858"]),
+    J("P3/41F0", "edge_gowa/pt3_particles.h", "pt3_41f0", "000041F0", mod=P3M, kind="entrada_vai", destinos=["00004310"]),
+    J("P3/48D8", "edge_gowa/pt3_particles.h", "pt3_48d8", "000048D8", mod=P3M, kind="entrada_vai", destinos=["000040E0"]),
+    J("P3/89E0", "edge_gowa/pt3_particles.h", "pt3_89e0", "000089E0", mod=P3M, kind="entrada_vai", destinos=["00008B98"]),
+    J("P3/50D8", "edge_gowa/pt3_particles.h", "pt3_50d8", "000050D8", mod=P3M, kind="entrada_vai", destinos=["00005198"]),
+    J("P3/5030", "edge_gowa/pt3_particles.h", "pt3_5030", "00005030", mod=P3M, kind="entrada_vai", destinos=["00005080"]),
+    J("P3/40C0", "edge_gowa/pt3_particles.h", "pt3_40c0", "000040C0", mod=P3M, kind="entrada_vai", destinos=["000040E0"]),
+    J("P3/4328", "edge_gowa/pt3_particles.h", "pt3_4328", "00004328", mod=P3M, kind="entrada_vai", destinos=["00004348"]),
+    J("P3/45D8", "edge_gowa/pt3_particles.h", "pt3_45d8", "000045D8", mod=P3M, kind="entrada_vai", destinos=["000040E0"]),
+    J("P3/4000", "edge_gowa/pt3_particles.h", "pt3_4000", "00004000", mod=P3M, kind="entrada_vai", destinos=["00004018"]),
+    J("P3/5E9C", "edge_gowa/pt3_particles.h", "pt3_5e9c", "00005E9C", mod=P3M, kind="entrada_vai", destinos=["00006050"]),
+    J("P3/8520", "edge_gowa/pt3_particles.h", "pt3_8520", "00008520", mod=P3M, kind="entrada_vai", destinos=["000086B8"]),
 ]
 
 
@@ -415,7 +459,8 @@ def apply_module(lines, mod, hooks, check):
         kind = h.get("kind", "antes")
         call = f"edge_hook({hid}, {h['nat']}, ctx)"
         if kind == "entrada_vai":
-            outs = " ".join(f"if (_k == {n + 1}) SPU_XFER(ctx, 0x{int(d, 16):X}, {mod}_spu_func_{d});" for n, d in enumerate(h["destinos"]))
+            outs = " ".join(f"if (_k == {n + 1}) " + ("SPU_RET(ctx);" if d == "RET" else f"SPU_XFER(ctx, 0x{int(d, 16):X}, {mod}_spu_func_{d});")
+                            for n, d in enumerate(h["destinos"]))
             lines.insert(dl + 1, f"    {{ const int _k = {call}; if (_k) {{ {outs} }} }} {MARK}")
             print(f"{h['name']}: {fname}, at the entry ({kind})")
             continue
