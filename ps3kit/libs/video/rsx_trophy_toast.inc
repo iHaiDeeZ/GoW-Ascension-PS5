@@ -226,12 +226,22 @@ static DWORD WINAPI ld_toast_worker(LPVOID arg)
     return 0;
 }
 
+/* On / off; LD_TROPHY_POPUP=0: off from the start. */
+static int s_toast_on = -1;
+static int ld_toast_on(void)
+{
+    if (s_toast_on < 0) {
+        const char* e = getenv("LD_TROPHY_POPUP");
+        s_toast_on = !(e && e[0] == '0');
+        if (!s_toast_on) fprintf(stderr, "[trophy] popup off (LD_TROPHY_POPUP=0)\n");
+    }
+    return s_toast_on;
+}
+
 static int ld_toast_init(void)
 {
     if (s_toast.st) return s_toast.st > 0;
     s_toast.st = -1;
-    const char* e = getenv("LD_TROPHY_POPUP");
-    if (e && e[0] == '0') { fprintf(stderr, "[trophy] popup off (LD_TROPHY_POPUP=0)\n"); return 0; }
     if (np_trophy_data_count() <= 0) { s_toast.st = 0; return 0; }   /* the set is not loaded (yet): look again later */
     static const char k_toast_ps[] =
         "Texture2D src : register(t0);\n"
@@ -260,6 +270,8 @@ static int ld_toast_init(void)
     return 1;
 }
 
+static void ld_toast_set(int on) { (void)ld_toast_on(); s_toast_on = on ? 1 : 0; }   /* the in-game menu's row */
+
 static void ld_toast_request(u32 bw, u32 bh)
 {
     ld_toast_req r; r.id = s_toast.cur; r.grade = s_toast.cur_grade; r.bw = bw; r.bh = bh; r.seq = ++s_toast.req_seq;
@@ -273,6 +285,13 @@ static void ld_toast_request(u32 bw, u32 bh)
 static unsigned long long ld_toast_total_us(void) { return 250000ull + s_toast.show_us + 300000ull; }
 static int ld_toast_tick(void)
 {
+    if (!ld_toast_on()) {   /* what is earned meanwhile is recorded by the game, only not shown (nor shown later) */
+        np_trophy_event drop;
+        while (np_trophy_event_take(&drop)) {}
+        s_toast.qn = 0;
+        if (s_toast.st > 0) s_toast.cur = -1;
+        return 0;
+    }
     if (s_toast.st <= 0) {
         if (s_toast.st < 0) return 0;
         np_trophy_event peek;

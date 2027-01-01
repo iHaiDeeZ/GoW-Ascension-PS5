@@ -373,8 +373,17 @@ __attribute__((constructor(200))) void gowa_early() {
     // Unlock FPS (v00.34, the user asked for no 30 cap): the game's clock follows real time instead of 1/30 s a frame
     // (ascension_defaults.cpp then sets PS3_FPS_LIMIT 60), so gameplay keeps its speed at any frame rate. A
     // PS3_PATCHES line in env.txt without it brings the cap back.
-    set_default("PS3_PATCHES", "Disable SPU MLAA - God of War: Ascension (01)|Disable Motion Blur|Disable Depth of Field|"
-                               "Unlock FPS");
+    // 2026-12-28: the in-game menu switches the two effects while playing (Image page) and keeps the choice in settings.ini
+    // (dof, motion_blur; ld_menu_settings_boot hands them on as GOWA_DOF / GOWA_MOTION_BLUR): "1" = the effect, so its
+    // "Disable" patch is left out here.
+    {
+        const char* dof = getenv("GOWA_DOF");
+        const char* blur = getenv("GOWA_MOTION_BLUR");
+        char list[160];
+        snprintf(list, sizeof list, "Disable SPU MLAA - God of War: Ascension (01)|%s%sUnlock FPS",
+                 blur && blur[0] == '1' ? "" : "Disable Motion Blur|", dof && dof[0] == '1' ? "" : "Disable Depth of Field|");
+        set_default("PS3_PATCHES", list);
+    }
 
     // Quality for the frame rate (v00.16: lower quality, shadows off, so that the PS4 gets near 30 fps).
     //   PS3_NO_SHADOWS=1: the game's dynamic shadows off (its own switch word, ps3kit cellPad.c; the in-game menu's

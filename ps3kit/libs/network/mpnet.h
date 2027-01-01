@@ -19,6 +19,7 @@ extern "C" {
 #endif
 
 int  mpnet_on(void);
+int  mpnet_patch_fair(const char* name);   /* may this game patch be on in online mode */
 int  mpnet_flag(int which);                 /* called from the private lifted sources */
 void mpnet_init(void);                      /* once, from sceNpInit / cellNetCtlInit */
 const char* mpnet_server_host(void);
