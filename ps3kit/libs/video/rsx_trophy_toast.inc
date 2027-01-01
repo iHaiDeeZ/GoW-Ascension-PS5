@@ -8,7 +8,7 @@
  *   LD_TROPHY_POPUP=0      no popup (the trophies are still kept)
  *   LD_TROPHY_POPUP_S=<s>  how long one shows (default 4.5, 1..30) */
 #include "../network/np_trophy_data.h"
-#if !defined(PS3RECOMP_VKD3D)   /* the PS4 has no WIC: no icon picture (ld_toast_icon) */
+#if !defined(PS3RECOMP_VKD3D)   /* the consoles have no WIC: stb_image reads the picture (ld_toast_icon) */
 #include <wincodec.h>
 #pragma comment(lib, "ole32.lib")
 #endif
@@ -59,9 +59,33 @@ static unsigned ld_toast_grade_rgb(char g)
 /* the trophy's PNG -> BGRA straight alpha, side x side (WIC, Fant scaling). 1 = done. */
 static int ld_toast_icon(const char* path_utf8, int side, u8* out)
 {
-#if defined(PS3RECOMP_VKD3D)
-    (void)path_utf8; (void)side; (void)out;
-    return 0;
+#if defined(PS3RECOMP_VKD3D)   /* no WIC here: stb_image (built into cellPngDec.c), each output pixel the average of what it covers */
+    extern unsigned char* stbi_load(char const*, int*, int*, int*, int);
+    extern void stbi_image_free(void*);
+    int w = 0, h = 0, n = 0;
+    unsigned char* const p = path_utf8[0] && side > 0 ? stbi_load(path_utf8, &w, &h, &n, 4) : NULL;
+    if (!p) return 0;
+    for (int y = 0; y < side; y++) {
+        const float y0 = (float)y * (float)h / (float)side, y1 = (float)(y + 1) * (float)h / (float)side;
+        for (int x = 0; x < side; x++) {
+            const float x0 = (float)x * (float)w / (float)side, x1 = (float)(x + 1) * (float)w / (float)side;
+            float s[4] = { 0, 0, 0, 0 }, all = 0;
+            for (int j = (int)y0; j < h && (float)j < y1; j++) {
+                const float cy = ((float)(j + 1) < y1 ? (float)(j + 1) : y1) - ((float)j > y0 ? (float)j : y0);
+                for (int i = (int)x0; i < w && (float)i < x1; i++) {
+                    const float c = cy * (((float)(i + 1) < x1 ? (float)(i + 1) : x1) - ((float)i > x0 ? (float)i : x0));
+                    const unsigned char* q = p + ((size_t)j * (size_t)w + (size_t)i) * 4u;
+                    const float a = c * (float)q[3];
+                    s[0] += a * (float)q[2]; s[1] += a * (float)q[1]; s[2] += a * (float)q[0]; s[3] += a; all += c;
+                }
+            }
+            u8* o = out + ((size_t)y * (size_t)side + (size_t)x) * 4u;
+            for (int k = 0; k < 3; k++) o[k] = (u8)(s[3] > 0 ? s[k] / s[3] + 0.5f : 0);
+            o[3] = (u8)(all > 0 ? s[3] / all + 0.5f : 0);
+        }
+    }
+    stbi_image_free(p);
+    return 1;
 #else
     static const GUID clsid_factory = { 0xcacaf262, 0x9370, 0x4615, { 0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a } };
     static const GUID iid_factory = { 0xec5ec8a9, 0xc395, 0x4314, { 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70 } };
@@ -100,6 +124,97 @@ static void ld_toast_cup(ld_mc* m, float cx, float cy, float r, unsigned rgb)
     mc_rrect(m, cx - r * 0.48f, cy + r * 0.52f, cx + r * 0.48f, cy + r * 0.80f, r * 0.08f, rgb, 1.0f);    /* base */
 }
 
+#if defined(__PROSPERO__) || defined(LD_TOAST_PS5_LOOK)
+static const char* ld_toast_ps5_head(void)
+{
+    static const char* const k[4] = { "You earned a trophy!", "\xC2\xA1Has ganado un trofeo!", "Voc\xC3\xAA ganhou um trof\xC3\xA9u!",
+                                      "Vous avez obtenu un troph\xC3\xA9" "e !" };
+    return k[ld_toast_lang()];
+}
+/* is (x, y) in the cup? The cup stands in -1..1 both ways, y down. */
+static int ld_toast_in_cup(float x, float y)
+{
+    const float ax = fabsf(x);
+    if (y >= -0.92f && y <= 0.20f) {                                        /* the bowl: straight at the rim, round below */
+        const float t = (y + 0.92f) / 1.12f;
+        if (ax <= 0.56f * sqrtf(1.0f - t * t * t)) return 1;
+    }
+    if (y >= -0.78f && y <= 0.02f) {                                        /* the handles */
+        const float dx = (ax - 0.56f) / 0.38f, dy = (y + 0.44f) / 0.34f, ix = (ax - 0.56f) / 0.24f, iy = (y + 0.44f) / 0.20f;
+        if (ax >= 0.40f && dx * dx + dy * dy <= 1.0f && ix * ix + iy * iy >= 1.0f) return 1;
+    }
+    if (y > 0.15f && y <= 0.58f) return ax <= 0.09f + 0.20f * powf(mc_c01((y - 0.32f) / 0.26f), 2.0f);   /* the stem, wider at its foot */
+    return y > 0.58f && y <= 0.90f && ax <= 0.44f;                          /* the base */
+}
+static void ld_toast_ps5_cup(ld_mc* m, float cx, float cy, float r, unsigned rgb)
+{
+    GdiFlush();
+    for (int y = (int)floorf(cy - r); y <= (int)ceilf(cy + r); y++)
+        for (int x = (int)floorf(cx - r); x <= (int)ceilf(cx + r); x++) {
+            int in = 0;
+            for (int s = 0; s < 36; s++)
+                in += ld_toast_in_cup(((float)x + ((float)(s % 6) + 0.5f) / 6.0f - cx) / r, ((float)y + ((float)(s / 6) + 0.5f) / 6.0f - cy) / r);
+            if (!in) continue;
+            const float u = ((float)x + 0.5f - cx) / r;                      /* metal: a light from the left */
+            const float l = 1.0f + 0.34f * expf(-(u + 0.22f) * (u + 0.22f) * 16.0f) - 0.20f * mc_c01(u * 1.6f);
+            unsigned c = 0;
+            for (int b = 0; b < 3; b++) { const float v = (float)((rgb >> (8 * b)) & 255u) * l; c |= (unsigned)(v > 255.0f ? 255.0f : v) << (8 * b); }
+            mc_put(m, x, y, c, (float)in / 36.0f);
+        }
+}
+/* The card: the trophy's picture, the heading, the grade's cup with the trophy's name. Its DIB (selected into dc; the one before in *old), or NULL. */
+static HBITMAP ld_toast_card_ps5(HDC dc, const np_trophy_def* td, const char* icon, double k, int* W_out, int* H_out, void** bits_out,
+                                 u8** alpha_out, HGDIOBJ* old)
+{
+#define U(x) ((float)((x) * k))
+    const double M0 = 14.0, CH0 = 74.0, PAD = 11.0, IS0 = 52.0, GAP = 14.0, RIGHT = 22.0, CUP = 20.0, CWMIN = 300.0, CWMAX = 520.0;
+    const char* const name = td->name[0] ? td->name : "?";
+    const char* const head = ld_toast_ps5_head();
+    HFONT f_head = mc_font(15.0 * k, FW_SEMIBOLD, L"Segoe UI"), f_name = mc_font(14.0 * k, FW_NORMAL, L"Segoe UI");
+    const double wh = (double)mc_text(dc, f_head, 0, 0, 0, head, 0, 0.0f, 0) / k, wn = CUP + (double)mc_text(dc, f_name, 0, 0, 0, name, 0, 0.0f, 0) / k;
+    double CW0 = PAD + IS0 + GAP + (wh > wn ? wh : wn) + RIGHT;
+    CW0 = CW0 < CWMIN ? CWMIN : CW0 > CWMAX ? CWMAX : CW0;
+    const int W = (int)ceil((CW0 + 2.0 * M0) * k), H = (int)ceil((CH0 + 2.0 * M0) * k);
+    BITMAPINFO bi; memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    u8* alpha = (u8*)calloc((size_t)W * (size_t)H, 1);
+    if (!bmp || !bits || !alpha) { if (bmp) DeleteObject(bmp); free(alpha); DeleteObject(f_head); DeleteObject(f_name); return NULL; }
+    *old = SelectObject(dc, bmp);
+    memset(bits, 0, (size_t)W * (size_t)H * 4u);
+    SetBkMode(dc, TRANSPARENT);
+    ld_mc mm = { (u8*)bits, alpha, W, H }; ld_mc* m = &mm;
+    const float X = U(M0), Y = U(M0), CW = U(CW0), CH = U(CH0), R = U(15);
+    mc_shadow(m, X, Y, X + CW, Y + CH, R, U(M0), 0.45f);
+    mc_rrect(m, X, Y, X + CW, Y + CH, R, 0x1C1D21u, 0.95f);
+    mc_ring(m, X, Y, X + CW, Y + CH, R, 0xFFFFFFu, 0.10f, U(1.0) < 1.0f ? 1.0f : U(1.0));
+    /* the trophy's picture, its corners rounded */
+    const int side = (int)(U(IS0) + 0.5f), ox = (int)(X + U(PAD) + 0.5f), oy = (int)(Y + (CH - U(IS0)) * 0.5f + 0.5f);
+    u8* ic = side > 0 ? (u8*)malloc((size_t)side * (size_t)side * 4u) : NULL;
+    if (ic && ld_toast_icon(icon, side, ic)) {
+        GdiFlush();
+        for (int y = 0; y < side; y++)
+            for (int x = 0; x < side; x++) {
+                const u8* p = ic + ((size_t)y * (size_t)side + (size_t)x) * 4u;
+                const float in = mc_c01(0.5f - mc_rr((float)x + 0.5f, (float)y + 0.5f, 0.0f, 0.0f, (float)side, (float)side, U(6)));
+                mc_put(m, ox + x, oy + y, ((unsigned)p[2] << 16) | ((unsigned)p[1] << 8) | p[0], in * (float)p[3] / 255.0f);
+            }
+    } else ld_toast_ps5_cup(m, (float)ox + (float)side * 0.5f, (float)oy + (float)side * 0.5f, (float)side * 0.42f, ld_toast_grade_rgb(td->grade));
+    free(ic);
+    const float TX = (float)(ox + side) + U(GAP), TW = X + CW - U(RIGHT) - TX;
+    ld_toast_ps5_cup(m, TX + U(7), Y + U(49), U(8), ld_toast_grade_rgb(td->grade));
+    GdiFlush();
+    mc_text(dc, f_head, TX, Y + U(26), 0xFFFFFFu, head, 0, TW + U(RIGHT - 8.0), 1);
+    mc_text(dc, f_name, TX + U(CUP), Y + U(49), 0xC4C7CEu, name, 0, TW - U(CUP) + U(RIGHT - 8.0), 1);
+    GdiFlush();
+#undef U
+    DeleteObject(f_head); DeleteObject(f_name);
+    *W_out = W; *H_out = H; *bits_out = bits; *alpha_out = alpha;
+    return bmp;
+}
+#endif
 /* The card's picture for trophy id at output height bh (premultiplied RGBA in a new upload buffer). */
 static int ld_toast_paint(const ld_toast_req* r, ID3D12Resource** up_out, u32* w_out, u32* h_out, u32* pitch_out)
 {
@@ -112,6 +227,14 @@ static int ld_toast_paint(const ld_toast_req* r, ID3D12Resource** up_out, u32* w
     if (!td) return 0;
     HDC dc = CreateCompatibleDC(NULL);
     if (!dc) return 0;
+#if defined(__PROSPERO__) || defined(LD_TOAST_PS5_LOOK)
+#undef U
+    HFONT f_head = NULL, f_name = NULL;
+    int W = 0, H = 0; void* bits = NULL; u8* alpha = NULL; HGDIOBJ old_bmp = NULL;
+    char ipath[MAX_PATH * 2]; np_trophy_data_icon_path(r->id, ipath, sizeof ipath);
+    HBITMAP bmp = ld_toast_card_ps5(dc, td, ipath, k, &W, &H, &bits, &alpha, &old_bmp);
+    if (!bmp) { DeleteDC(dc); return 0; }
+#else
     /* own fonts (the panel's worker owns s_mf); the card is as wide as the name needs (420..620 at 720 lines) */
     HFONT f_head = mc_font(13.5 * k, FW_SEMIBOLD, L"Segoe UI"), f_name = mc_font(18.0 * k, FW_SEMIBOLD, L"Segoe UI");
     double CW0 = 420.0;
@@ -162,6 +285,7 @@ static int ld_toast_paint(const ld_toast_req* r, ID3D12Resource** up_out, u32* w
     mc_text(dc, f_name, TX, Y + U(56), 0xF2EAE0u, td->name[0] ? td->name : "?", 0, X + CW - U(14) - TX, 1);
     GdiFlush();
 #undef U
+#endif
     int ok = 0;
     const u32 pitch = ((u32)W * 4u + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -226,12 +350,22 @@ static DWORD WINAPI ld_toast_worker(LPVOID arg)
     return 0;
 }
 
+/* On / off; LD_TROPHY_POPUP=0: off from the start. */
+static int s_toast_on = -1;
+static int ld_toast_on(void)
+{
+    if (s_toast_on < 0) {
+        const char* e = getenv("LD_TROPHY_POPUP");
+        s_toast_on = !(e && e[0] == '0');
+        if (!s_toast_on) fprintf(stderr, "[trophy] popup off (LD_TROPHY_POPUP=0)\n");
+    }
+    return s_toast_on;
+}
+
 static int ld_toast_init(void)
 {
     if (s_toast.st) return s_toast.st > 0;
     s_toast.st = -1;
-    const char* e = getenv("LD_TROPHY_POPUP");
-    if (e && e[0] == '0') { fprintf(stderr, "[trophy] popup off (LD_TROPHY_POPUP=0)\n"); return 0; }
     if (np_trophy_data_count() <= 0) { s_toast.st = 0; return 0; }   /* the set is not loaded (yet): look again later */
     static const char k_toast_ps[] =
         "Texture2D src : register(t0);\n"
@@ -271,17 +405,36 @@ static void ld_toast_request(u32 bw, u32 bh)
 
 /* Once per presented frame: new events, timing. 1 = the card is to be drawn this frame. */
 static unsigned long long ld_toast_total_us(void) { return 250000ull + s_toast.show_us + 300000ull; }
+/* The next trophy the card is for. On the PS5 the console's own pop-up shows it (ps5/kit/ps5_trophy_toast.c) and only the ones it
+ * did not show come here. */
+#if defined(__PROSPERO__)
+int ps5_trophy_toast_ask(int id, char grade); int ps5_trophy_toast_refused(np_trophy_event* out);
+static int ld_toast_take(np_trophy_event* e)
+{
+    while (np_trophy_event_take(e)) if (!ps5_trophy_toast_ask(e->id, e->grade)) return 1;
+    return ps5_trophy_toast_refused(e);
+}
+#else
+static int ld_toast_take(np_trophy_event* e) { return np_trophy_event_take(e); }
+#endif
 static int ld_toast_tick(void)
 {
+    if (!ld_toast_on()) {   /* what is earned meanwhile is recorded by the game, only not shown (nor shown later) */
+        np_trophy_event drop;
+        while (np_trophy_event_take(&drop)) {}
+        s_toast.qn = 0;
+        if (s_toast.st > 0) s_toast.cur = -1;
+        return 0;
+    }
     if (s_toast.st <= 0) {
-        if (s_toast.st < 0) return 0;
+        if (s_toast.st < 0) { np_trophy_event e; while (ld_toast_take(&e)) {} return 0; }   /* no card: the console may still show them */
         np_trophy_event peek;
-        if (s_toast.qn == 0 && !np_trophy_event_take(&peek)) return 0;   /* nothing yet: stay cheap */
+        if (s_toast.qn == 0 && !ld_toast_take(&peek)) return 0;   /* nothing yet: stay cheap */
         if (s_toast.qn == 0) { s_toast.q[0] = peek; s_toast.qn = 1; }
         if (!ld_toast_init()) { if (s_toast.st < 0) s_toast.qn = 0; return 0; }
     }
     np_trophy_event e;
-    while (np_trophy_event_take(&e)) {
+    while (ld_toast_take(&e)) {
         if (s_toast.qn < (int)(sizeof s_toast.q / sizeof s_toast.q[0])) s_toast.q[s_toast.qn++] = e;
     }
     const unsigned long long now = fsr3_now_us();

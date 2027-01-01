@@ -68,10 +68,24 @@ set(CMAKE_CXX_LINK_EXECUTABLE
 set(CMAKE_C_LINK_EXECUTABLE "${CMAKE_CXX_LINK_EXECUTABLE}")
 
 function(gowa_ps5_title target)
+    # the payload that shows the console's own trophy pop-up, inside the program (kit/ps5_trophy_toast.c)
+    # a payload ends without a word on a firmware its kit does not know (14.23: the public kit has it since 27 November 2026): GOWA_TOAST_SDK = another kit for it
+    set(_toast_sdk "$ENV{GOWA_TOAST_SDK}")
+    if(NOT _toast_sdk)
+        set(_toast_sdk "$ENV{PS5_PAYLOAD_SDK}")
+    endif()
+    set(_toast "${CMAKE_CURRENT_BINARY_DIR}/gowa-toast.elf")
+    add_custom_command(OUTPUT "${_toast}"
+        COMMAND "${_toast_sdk}/bin/prospero-clang" -std=gnu11 -O2 -Wall -Wextra -Werror -o "${_toast}"
+                "${GOWA_PS5_DIR}/trophies/toast.c" -lSceNotification
+        DEPENDS "${GOWA_PS5_DIR}/trophies/toast.c" VERBATIM)
+    set_source_files_properties("${GOWA_PS5_DIR}/kit/ps5_trophy_toast.c" PROPERTIES COMPILE_OPTIONS "-std=gnu11"
+        COMPILE_DEFINITIONS "GOWA_TOAST_ELF=\"${_toast}\"" OBJECT_DEPENDS "${_toast}")
     target_sources(${target} PRIVATE
         "${GOWA_PS5_DIR}/kit/ps5_kit.c"
         "${GOWA_PS5_DIR}/kit/ps5_kobj.c"
         "${GOWA_PS5_DIR}/kit/ps5_gpumem.c"
+        "${GOWA_PS5_DIR}/kit/ps5_trophy_toast.c"
         "${GOWA_PS5_DIR}/kit/ps5_trophies.c"
         "${GOWA_PS5_DIR}/gpu/ps5_d3d12.c"
         "${PS4_KIT_DIR}/gpu/ps4_d3dcompile.c")

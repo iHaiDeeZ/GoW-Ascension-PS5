@@ -196,7 +196,11 @@ Frame generation needs a 120 Hz screen and a title built with `GOWA_PS5_HFR=1`.
 
 ## Trophies
 
-The game's trophies unlock while you play. They can also appear in the PS5's own trophy list:
+The game's trophies unlock while you play, each with the console's own trophy pop-up (it needs the ELF loader on port 9021;
+without one the game draws a card itself). The helper for it is built with `PS5_PAYLOAD_SDK`: that kit has to know
+your console's firmware, and `GOWA_TOAST_SDK=<folder>` names another kit.
+
+The trophies can also appear in the PS5's own trophy list:
 `scripts/trophies/trp2ucp.py` makes the set from your own game's `TROPHY.TRP`, and the title then adds it to
 the profile you play with, and unlocks trophies there.
 

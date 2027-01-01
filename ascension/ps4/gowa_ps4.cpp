@@ -57,6 +57,7 @@ extern "C" void ps5_kit_log_open(int fd, FILE* file);         // ...the asynchro
 extern "C" void ps5_kit_log_report(char* out, size_t size);
 extern "C" void (*g_np_trophy_state_hook)(int, const char*, const unsigned char*, const unsigned long long*);   // sceNpTrophy.c
 extern "C" void ps5_trophies_state(int count, const char* grade, const unsigned char* hidden, const unsigned long long* unix_time);   // ps5/kit/ps5_trophies.c (v01.03)
+extern "C" void ps5_trophy_toast_state(int count, const char* grade, const unsigned long long* unix_time);
 extern "C" size_t ps5_kit_kobj_free(void);                      // ps5/kit/ps5_kobj.c (v01.02): the thread library's pool
 extern "C" void ps5_kit_kobj_start(void);
 extern "C" void ps5_kit_kobj_report(char* out, size_t size);
@@ -1919,7 +1920,11 @@ extern "C" const char* ps4_app_startup(void) {
     if (pthread_create(&watchdog, nullptr, watchdog_thread, nullptr) == 0) pthread_detach(watchdog);
 
 #if defined(__PROSPERO__)
-    g_np_trophy_state_hook = ps5_trophies_state;   // the PS5's own trophy list
+    // the PS5's own trophy list, and the counts on its trophy pop-up (ps5/kit/ps5_trophy_toast.c)
+    g_np_trophy_state_hook = [](int n, const char* grade, const unsigned char* hidden, const unsigned long long* t) {
+        ps5_trophy_toast_state(n, grade, t);
+        ps5_trophies_state(n, grade, hidden, t);
+    };
 #endif
 #if defined(GOWA_PS5_PGO_GEN)
     gowa_pgo_start(data_dir());   // <data>/pgo/gowa-<boot time>.profraw every GOWA_PGO_AUTO s, the lab's "pgo dump"
