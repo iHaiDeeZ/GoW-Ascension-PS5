@@ -31,12 +31,28 @@ Only needed when the text the renderer writes changes (rsx_vp/fp_decompile, fxc_
 4. The build copies `shaders/all.pack` by itself. `GOWA_PS5_PACK=0`: only shaders/dxbc, as before.
 
 ## Reading it
-ps4-kit `gpu/ps4_d3dcompile.c`: a pack above 48 MiB keeps only its index in memory (24 bytes a shader) and reads each shader when it is
-asked for. Smaller packs are held in memory as before, so the other ports see no change. A pack that is cut short is refused and the
+ps4-kit `gpu/ps4_d3dcompile.c`: on the PS5 a pack up to 400 MiB is read once at the start and held in memory: no shader is read from the
+drive in play. A larger one, or one there is no memory for, keeps only its index in memory (24 bytes a shader) and each shader is read when it
+is asked for; elsewhere that starts above 48 MiB, as before. A pack that is cut short is refused and the
 shaders are compiled on the console.
 
 Switches (env.txt): `GOWA_SHADER_PACK=<path>` another pack, `=0` none; `GOWA_D3DCOMPILE_DIR=<folder>` another cache folder;
 `LD_STORE_ASYNC=0` writes the renderer's own cache file on the builder again.
+
+## The pipelines
+
+A shader from the pack still has to become a pipeline of the graphics driver. The renderer records every pipeline it makes
+(`pso_recipes_v1.bin`, `pso_hlsl_v1.bin` in its cache folder). At the next start the PS5 title builds those in the background while the
+game runs, together with the list the title brings, if it has one: `pso_recipes_ship_v1.bin` and `pso_hlsl_ship_v1.bin` in
+`/app0/shaders` (they hold shader text made from the game: not in this repository). What the driver compiled is kept in memory and in one
+file, `pipelines_v1.bin` in its cache folder (`/data/GOWA/mesacache`).
+
+Switches, in `env.txt`:
+
+- `LD_PSO_PRECOMPILE=1`: the recorded pipelines are built before the game begins, with a progress screen, on 10 threads.
+- `LD_PSO_SHIP=0`: the title's own list is not used.
+- `GOWA_PIPE_CACHE=0`: one file for each pipeline, as Mesa does it. Pipelines an earlier version left in `mesa_shader_cache` are taken over
+  as they are asked for; that folder can be deleted, and what it still held is then compiled again.
 
 ## Checking it
 `scripts/ps5/fresh-console.sh <tag> <save root> <min draws> <secs> <out dir> [GOWA_SHADER_PACK=...]` plays with empty caches, as on a

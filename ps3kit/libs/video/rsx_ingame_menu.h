@@ -1112,7 +1112,7 @@ static int ld_menu_change(int id, int dir, int to)
     if (!r->session) { r->changed = 1; s_menu.unsaved = 1; }   /* a cheat is never saved */
     s_menu.dirty = 1;
     ld_menu_apply(id);
-    ld_menu_save();   /* at every change (the file is tiny): nothing is lost when the game is closed with the panel open */
+    ld_menu_save();   /* at every change (the file is tiny): nothing is lost when the game is closed with the panel open (the PS5: but for a write still under way) */
     return 1;
 }
 
@@ -1206,6 +1206,26 @@ static int ld_menu_is_ini(const char* path)
 /* The changed rows into the file, over what it holds already: the choices of earlier sessions (the consoles' file is
  * the only place they are kept) and keys this build does not show stay. On the PC the launcher takes the file in and
  * deletes it before a game starts, so there it holds this session's changes, as before. */
+#if defined(__PROSPERO__)
+/* The console: written by a thread, the newest choices last. The menu runs on the drawing thread, and one small file took the
+ * console's drive 0.4 to 4.3 s: the picture stood still for all of it. */
+static SRWLOCK s_menu_put_lock = SRWLOCK_INIT, s_menu_put_io = SRWLOCK_INIT;
+static ld_menu_kvs s_menu_put; static int s_menu_put_new;
+static void ld_menu_write(ld_menu_kvs kv);
+static DWORD WINAPI ld_menu_put_thread(void* arg)
+{
+    (void)arg;
+    AcquireSRWLockExclusive(&s_menu_put_io);
+    AcquireSRWLockExclusive(&s_menu_put_lock);
+    ld_menu_kvs* const kv = s_menu_put_new ? (ld_menu_kvs*)malloc(sizeof *kv) : NULL;
+    if (kv) { *kv = s_menu_put; s_menu_put_new = 0; }
+    ReleaseSRWLockExclusive(&s_menu_put_lock);
+    if (kv) ld_menu_write(*kv);
+    free(kv);
+    ReleaseSRWLockExclusive(&s_menu_put_io);
+    return 0;
+}
+#endif
 static void ld_menu_save(void)
 {
     if (!s_menu.unsaved) return;
@@ -1215,18 +1235,37 @@ static void ld_menu_save(void)
                                         : "[menu] changes not saved: PS3_INGAME_SETTINGS is not set (start the game from the launcher)\n");
         return;
     }
+#if defined(__PROSPERO__)
+    AcquireSRWLockExclusive(&s_menu_put_lock);
+    memset(&s_menu_put, 0, sizeof s_menu_put);   /* every row changed in this session: a later call has all of an earlier one */
+    for (int i = 0; i < MR_N; i++) {
+        const ld_menu_row* r = &s_menu.row[i];
+        if (r->key && r->changed && r->cur >= 0) ld_menu_kvs_put(&s_menu_put, r->key, r->ch[r->cur].val);
+    }
+    s_menu_put_new = 1;
+    ReleaseSRWLockExclusive(&s_menu_put_lock);
+    HANDLE t = CreateThread(NULL, 0, ld_menu_put_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t); else ld_menu_put_thread(NULL);
+}
+static void ld_menu_write(ld_menu_kvs now)
+{
+#endif
     static ld_menu_kvs kv;
     memset(&kv, 0, sizeof kv);
     { char* old = ld_menu_read_w(s_menu.wfile);
       if (old) { ld_menu_kv_parse(old, ld_menu_kvs_put, &kv); free(old); } }
     const int had = kv.n;
     int n = 0;
+#if defined(__PROSPERO__)
+    for (int i = 0; i < now.n; i++) { ld_menu_kvs_put(&kv, now.k[i], now.v[i]); n++; }
+#else
     for (int i = 0; i < MR_N; i++) {
         const ld_menu_row* r = &s_menu.row[i];
         if (!r->key || !r->changed || r->cur < 0) continue;
         ld_menu_kvs_put(&kv, r->key, r->ch[r->cur].val);
         n++;
     }
+#endif
     /* wide-character paths: a folder name outside the PC's own alphabet works too */
     wchar_t tmp[MAX_PATH + 8]; _snwprintf(tmp, MAX_PATH + 7, L"%ls.tmp", s_menu.wfile); tmp[MAX_PATH + 7] = 0;
     const int was = s_menu.save_state;

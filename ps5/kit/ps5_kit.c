@@ -1261,6 +1261,14 @@ int __wrap_sceAgcSuspendPoint(void) {   // RADV's kick thread
     if (!seen || !pthread_equal(seen, pthread_self())) { seen = pthread_self(); svc_register("radv kick"); }
     return __real_sceAgcSuspendPoint();
 }
+// The driver's flip thread (Mesa's videoout WSI): it waits for a frame's GPU work and hands its picture to the screen. The first Present made
+// it, so it had that thread's processor (the draw thread's) and priority: a finished picture could wait until the processor was free.
+int __real_sceVideoOutSubmitFlip(int32_t handle, int32_t buffer, uint32_t mode, int64_t argument);
+int __wrap_sceVideoOutSubmitFlip(int32_t handle, int32_t buffer, uint32_t mode, int64_t argument) {
+    static pthread_t seen;
+    if (!seen || !pthread_equal(seen, pthread_self())) { seen = pthread_self(); svc_register("screen flip"); }
+    return __real_sceVideoOutSubmitFlip(handle, buffer, mode, argument);
+}
 int __real_sceAgcDriverSubmitDcb(void* description);
 int __wrap_sceAgcDriverSubmitDcb(void* description) {   // whoever submits: Mesa's queue thread, or the caller itself
     static pthread_t seen[2];
